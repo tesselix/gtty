@@ -128,6 +128,7 @@ test {
     _ = @import("ui/ids.zig");
     _ = @import("ui/tiling.zig");
     _ = @import("ui/file_path.zig");
+    _ = @import("ui/cd_paste.zig");
     _ = @import("ui/FileOpener.zig");
     _ = @import("ui/LineEdit.zig");
     _ = @import("ui/find.zig");

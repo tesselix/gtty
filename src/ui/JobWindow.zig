@@ -45,6 +45,7 @@ const sdk = @import("gtty");
 const Dialog = @import("Dialog.zig");
 const LineEdit = @import("LineEdit.zig");
 const find = @import("find.zig");
+const cd_paste = @import("cd_paste.zig");
 const Rect = Gfx.Rect;
 
 const JobWindow = @This();
@@ -2902,6 +2903,35 @@ pub fn mouseUp(w: *JobWindow) bool {
 /// there, at the cursor.
 pub fn typingCommand(w: *const JobWindow) bool {
     return w.atPrompt() and w.sync != .follower and w.out.inputPending();
+}
+
+/// The line typed so far (to the cursor) is `cd ` or `pushd ` waiting
+/// for its folder (`cd_paste.wantsFolder`): a file's path pasted now
+/// becomes its folder's.
+pub fn wantsFolder(w: *const JobWindow) bool {
+    if (!w.atPrompt() or w.sync == .follower) return false;
+    const s, _ = w.inputSpan() orelse return false;
+    const cur = w.cursorPos();
+    if (!s.before(cur)) return false;
+    // The cells themselves (a copy would drop the blank after `cd`); only
+    // short lines can be `cd ` / `pushd `.
+    var buf: [64]u8 = undefined;
+    var n: usize = 0;
+    const lines = w.out.lines.items;
+    var r = s.row;
+    while (r <= cur.row and r < lines.len) : (r += 1) {
+        const cells = lines[r].items;
+        const from: usize = if (r == s.row) s.col else 0;
+        const to: usize = if (r == cur.row) cur.col else w.inputRowEnd(r);
+        for (from..to) |i| {
+            if (n == buf.len) return false;
+            const cp: u21 = if (i < cells.len) cells[i].cp else ' ';
+            if (cp == 0) continue;
+            buf[n] = if (cp < 0x80) @intCast(cp) else '?';
+            n += 1;
+        }
+    }
+    return cd_paste.wantsFolder(buf[0..n]);
 }
 
 /// `b` (the end of some text) is before the line being typed: the text

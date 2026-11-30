@@ -27,6 +27,7 @@ const Peek = @import("ui/Peek.zig");
 const ExtStorage = @import("core/ExtStorage.zig");
 const shells = @import("core/shells.zig");
 const Menu = @import("ui/Menu.zig");
+const cd_paste = @import("ui/cd_paste.zig");
 const SettingsWindow = @import("ui/SettingsWindow.zig");
 const Config = @import("core/Config.zig");
 const FileOpener = @import("ui/FileOpener.zig");
@@ -385,7 +386,7 @@ file_clip_move: bool = false,
 /// the files (folder, window), and its rows' text.
 paste_dest: ?[:0]u8 = null,
 paste_dest_window: ids_mod.Id = 0,
-paste_labels: [3][256]u8 = undefined,
+paste_labels: [4][256]u8 = undefined,
 last_point_ms: u64 = 0,
 last_key_ms: u64 = 0,
 /// The file menu's files, Paste's folder, the name's place on screen (the
@@ -2035,7 +2036,59 @@ fn clearFileClip(app: *App) void {
 fn pasteInto(app: *App, job: ?*JobWindow) void {
     const raw = if (c.SDL_GetClipboardText()) |t| t else return;
     defer c.SDL_free(raw);
-    app.pasteText(job, std.mem.span(raw));
+    app.pasteClip(job, std.mem.span(raw));
+}
+
+/// Copied text pasted (the clipboard, a paste history entry): after `cd `
+/// / `pushd ` a file's path becomes its folder's (`folderPaste`).
+fn pasteClip(app: *App, job: ?*JobWindow, text: []const u8) void {
+    var buf: [4200]u8 = undefined;
+    if (job) |w| if (app.folderPaste(w, text, &buf)) |dir| {
+        app.pasteText(w, dir);
+        return app.sayFmt("#{d}: pasted the folder of {s}", .{ w.serial, std.fs.path.basename(std.mem.trim(u8, text, " \t\r\n")) }, app.theme.ok);
+    };
+    app.pasteText(job, text);
+}
+
+/// `text` is a file's path (local; relative to `w`'s folder, `~/` home)
+/// and `w`'s shell has `cd ` / `pushd ` typed: the folder part, as written
+/// and quoted for the shell (in `buf`). Null: paste `text` as it is (a
+/// bare name, a folder, nothing there, anything else).
+fn folderPaste(app: *App, w: *JobWindow, text: []const u8, buf: []u8) ?[]const u8 {
+    const path = cd_paste.pathOf(text) orelse return null;
+    if (!w.wantsFolder()) return null;
+    var rbuf: [4096]u8 = undefined;
+    if (w.remoteNow(&rbuf) != null) return null;
+    var fbuf: [4096]u8 = undefined;
+    var pbuf: [8400]u8 = undefined;
+    const full = if (path[0] == '/')
+        std.fmt.bufPrintZ(&pbuf, "{s}", .{path})
+    else if (std.mem.startsWith(u8, path, "~/"))
+        std.fmt.bufPrintZ(&pbuf, "{s}{s}", .{ std.mem.span(c.getenv("HOME") orelse return null), path[1..] })
+    else blk: {
+        const d = w.folder(&fbuf);
+        if (d.len == 0) return null;
+        break :blk std.fmt.bufPrintZ(&pbuf, "{s}/{s}", .{ d, path });
+    };
+    var st: c.struct_stat = undefined;
+    if (c.stat((full catch return null).ptr, &st) != 0) return null;
+    if (st.st_mode & 0o170000 == 0o040000) return null; // a folder: as it is
+    _ = app;
+    var out: std.Io.Writer = .fixed(buf);
+    cd_paste.writeArg(&out, cd_paste.folderOf(path)) catch return null;
+    return out.buffered();
+}
+
+/// The one folder the files on gtty's file clipboard are in (a folder
+/// there: itself); null when they are in several.
+fn fileClipFolder(app: *App) ?[]const u8 {
+    var dir: ?[]const u8 = null;
+    for (app.file_clip.items) |p| {
+        const d = if (FileOpener.kindOf(p) == .folder) p else std.fs.path.dirname(p) orelse return null;
+        if (dir) |o| if (!std.mem.eql(u8, o, d)) return null;
+        dir = d;
+    }
+    return dir;
 }
 
 /// Every paste ends here: the clipboard (keys, menus) or a paste history
@@ -2261,6 +2314,15 @@ fn openPasteMenu(app: *App, at: [2]f32, target: Menu.Target, dest: ?[]const u8, 
     @memcpy(path_k, path_key[0..path_k.len]);
     m.addCode(.{ .label = if (one) "Paste Name" else "Paste Names", .key = name_k, .enabled = text_ok }, Menu.paste_name);
     m.addCode(.{ .label = if (one) "Paste Path" else "Paste Paths", .key = path_k, .enabled = text_ok }, Menu.paste_path);
+    // After `cd ` / `pushd `: the files' folder, selected first.
+    const folder_row: ?usize = if (app.folderTarget(target)) |dir| blk: {
+        var kbuf: [128]u8 = undefined;
+        const k = Menu.shortPath(&kbuf, dir, home, 32);
+        const folder_k = L[3][0..@min(k.len, L[3].len)];
+        @memcpy(folder_k, k[0..folder_k.len]);
+        m.addCode(.{ .label = "Paste Folder Path", .key = folder_k }, Menu.paste_folder);
+        break :blk m.n - 1;
+    } else null;
     m.add(Menu.separator);
     var fbuf: [64]u8 = undefined;
     const dname = if (dest) |d| Menu.oneLine(&fbuf, if (std.fs.path.basename(d).len > 0) std.fs.path.basename(d) else "/", 24) else "here";
@@ -2280,10 +2342,25 @@ fn openPasteMenu(app: *App, at: [2]f32, target: Menu.Target, dest: ?[]const u8, 
         pm.over = null;
         pm.step(1);
         if (pm.isEnabled(pm.n - 1)) pm.over = pm.n - 1;
+        if (folder_row) |r| pm.over = r;
     }
     app.freePasteDest();
     if (dest) |d| app.paste_dest = app.gpa.dupeZ(u8, d) catch null;
     app.paste_dest_window = if (dest_w) |w| w.uid else 0;
+}
+
+/// The paste menu's target is a shell with `cd ` / `pushd ` typed and
+/// the files are in one folder (`fileClipFolder`): that folder.
+fn folderTarget(app: *App, target: Menu.Target) ?[]const u8 {
+    const uid = switch (target) {
+        .prompt => return null,
+        .job => |u| u,
+    };
+    const w = app.jobByUid(uid) orelse return null;
+    if (!w.wantsFolder()) return null;
+    var rbuf: [4096]u8 = undefined;
+    if (w.remoteNow(&rbuf) != null) return null;
+    return app.fileClipFolder();
 }
 
 fn freePasteDest(app: *App) void {
@@ -2519,6 +2596,21 @@ fn menuRowPick(app: *App, row: usize) void {
                     defer app.gpa.free(text);
                     app.pasteText(job, text);
                 },
+                Menu.paste_folder => {
+                    const w = switch (target) {
+                        .prompt => return,
+                        .job => |uid| app.jobByUid(uid) orelse return,
+                    };
+                    // Nice to have: no folder (files changed meanwhile, too
+                    // long) → the paths, as Paste Path.
+                    var buf: [8400]u8 = undefined;
+                    var out: std.Io.Writer = .fixed(&buf);
+                    const ok = if (app.fileClipFolder()) |dir| if (cd_paste.writeArg(&out, dir)) true else |_| false else false;
+                    if (ok) return app.pasteText(w, out.buffered());
+                    const text = app.fileClipText(false) orelse return;
+                    defer app.gpa.free(text);
+                    app.pasteText(w, text);
+                },
                 Menu.paste_file => if (dest) |d| app.pasteFiles(d, dest_window),
                 else => {},
             }
@@ -2554,7 +2646,7 @@ fn subMenuClick(app: *App, x: f32, y: f32) void {
     app.closeMenu();
     switch (target) {
         .prompt => app.pasteText(null, text),
-        .job => |uid| if (app.jobByUid(uid)) |w| if (w.running()) app.pasteText(w, text),
+        .job => |uid| if (app.jobByUid(uid)) |w| if (w.running()) app.pasteClip(w, text),
     }
 }
 

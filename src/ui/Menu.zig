@@ -88,7 +88,8 @@ pub const Purpose = union(enum) {
     /// `codes[i]` = `chip_copy_name`, `chip_copy_path`, `chip_open`.
     folder_chip: ids.Id,
     /// Paste with files on gtty's file clipboard (the target takes the
-    /// text rows): `codes[i]` = `paste_name`, `paste_path`, `paste_file`.
+    /// text rows): `codes[i]` = `paste_name`, `paste_path`, `paste_folder`,
+    /// `paste_file`.
     paste_files: Target,
 };
 
@@ -150,6 +151,8 @@ pub const chip_info = 3;
 pub const paste_name = 0;
 pub const paste_path = 1;
 pub const paste_file = 2;
+/// After `cd ` / `pushd ` in the target shell: the files' folder as text.
+pub const paste_folder = 3;
 
 pub const edit_keys: [2][]const u8 = if (builtin.os.tag == .macos)
     .{ "⌘C", "⌘V" }
