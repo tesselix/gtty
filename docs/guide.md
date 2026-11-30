@@ -226,6 +226,10 @@ open selects its text.
   (Ctrl+Shift+V, Shift+Insert) pastes it into the window you're typing
   into, or into the prompt. Plain Ctrl+C and Ctrl+V go to the program, as
   in any terminal. One press always pastes once.
+- **Paste after `cd `** (or `pushd `): when what you paste is the path of
+  a file (`/a/b/notes.txt`, `~/src/main.c`, `sub/notes.txt`), gtty
+  pastes the folder it is in (`/a/b`, `~/src`, `sub`), so Enter takes
+  you there. A bare name, a folder or anything else is pasted as it is.
 - **Right click** a window's text or the prompt: **Copy** and **Paste**.
   In a window, also **Open Folder in Finder** and **Get Folder Info** (on
   Linux **Open Folder in Files** and **Folder Properties**) for the
@@ -473,7 +477,9 @@ Files you copy in Finder or Files paste into gtty the same way.
 the window, **Copy File into X** (after a cut: **Move File into X**)
 copies or moves the file into the folder (the folder name under the
 mouse, else the folder the window's shell is in). ↑ / ↓ choose,
-Enter picks (the file row is selected), Esc closes it. After copying
+Enter picks (the file row is selected), Esc closes it. With `cd ` or
+`pushd ` typed in that shell, the menu also has **Paste Folder Path**
+(the folder the files are in), selected. After copying
 text (a name, a selection, or in another app), Paste types the text.
 
 **Rename** opens a small field over the name with the name selected up

@@ -718,7 +718,23 @@ the shell. Users expect it to behave like a shell in a terminal.
   `enable-active-region off`; the user's config wins).
   Input the PTY can't take yet (its queue is ~1 KB on macOS) waits in
   `Process.pending`, sent by `flush` each `pump` (fixed 2026-10-11: a big
-  paste lost all but ~10 lines). **Tall input lines** (2026-10-11): zle
+  paste lost all but ~10 lines). **Paste after `cd ` / `pushd `**
+  (2026-11-30, the user's; `src/ui/cd_paste.zig`, unit-tested;
+  `JobWindow.wantsFolder`: the typed cells up to the cursor are only
+  the command and blanks; `App.pasteClip` / `folderPaste`): copied text
+  (the clipboard, a Paste ▸ entry) that is one path with a `/` naming an
+  existing non-folder (relative = the window's folder, `~/` home) is
+  pasted as its folder part, as written (`~/a/b.c` → `~/a`), quoted when
+  needed (`writeArg`, `~/` outside the quotes); "#N: pasted the folder
+  of X". A bare name, a folder, a missing path, a remote window: as it
+  is (the user's rule: no guessing where a bare name lives). Files on
+  the file clipboard: the paste menu gets **Paste Folder Path**
+  (`Menu.paste_folder`, `folderTarget`, `fileClipFolder`: only when they
+  are all in one folder; a folder: itself), selected. A nice to have
+  (the user's rule): whenever the folder can't be made, the copied text
+  (the row: the paths) is pasted as it is. The menu's Paste
+  Name / Path rows go through `pasteText`, never transformed. Test:
+  `test/cd-paste.gt`. **Tall input lines** (2026-10-11): zle
   shows only the end of a line taller than the screen (`>....`); the zsh
   hooks set `LINES=100000` at `zle-line-init` (`__gtty_tall`; only there:
   a change while the line has text makes zle print it twice) and put the
