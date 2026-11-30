@@ -2934,6 +2934,35 @@ pub fn wantsFolder(w: *const JobWindow) bool {
     return cd_paste.wantsFolder(buf[0..n]);
 }
 
+/// `text` is a file's path (local; relative to the window's folder, `~/`
+/// home) and the shell has `cd ` / `pushd ` typed (`wantsFolder`): the
+/// folder part, as written and quoted for the shell (in `buf`). Null:
+/// type `text` as it is (a bare name, a folder, nothing there, anything
+/// else; a nice to have, never in the way).
+pub fn folderArg(w: *const JobWindow, text: []const u8, buf: []u8) ?[]const u8 {
+    const path = cd_paste.pathOf(text) orelse return null;
+    if (!w.wantsFolder()) return null;
+    var rbuf: [4096]u8 = undefined;
+    if (w.remoteNow(&rbuf) != null) return null;
+    var fbuf: [4096]u8 = undefined;
+    var pbuf: [8400]u8 = undefined;
+    const full = if (path[0] == '/')
+        std.fmt.bufPrintZ(&pbuf, "{s}", .{path})
+    else if (std.mem.startsWith(u8, path, "~/"))
+        std.fmt.bufPrintZ(&pbuf, "{s}{s}", .{ std.mem.span(c.getenv("HOME") orelse return null), path[1..] })
+    else blk: {
+        const d = w.folder(&fbuf);
+        if (d.len == 0) return null;
+        break :blk std.fmt.bufPrintZ(&pbuf, "{s}/{s}", .{ d, path });
+    };
+    var st: c.struct_stat = undefined;
+    if (c.stat((full catch return null).ptr, &st) != 0) return null;
+    if (st.st_mode & 0o170000 == 0o040000) return null; // a folder: as it is
+    var out: std.Io.Writer = .fixed(buf);
+    cd_paste.writeArg(&out, cd_paste.folderOf(path)) catch return null;
+    return out.buffered();
+}
+
 /// `b` (the end of some text) is before the line being typed: the text
 /// is earlier output.
 fn beforeInput(w: *const JobWindow, b: Screen.Pos) bool {
@@ -2948,7 +2977,9 @@ fn insertSel(w: *JobWindow, sel: Screen.Selection) bool {
     if (!w.beforeInput(b) or !a.before(b)) return false;
     const text = w.out.selectedText(w.gpa, sel) catch return false;
     defer w.gpa.free(text);
-    return w.clickInsert(std.mem.trimEnd(u8, text, "\r\n"));
+    const t = std.mem.trimEnd(u8, text, "\r\n");
+    var dbuf: [4200]u8 = undefined;
+    return w.clickInsert(w.folderArg(t, &dbuf) orelse t);
 }
 
 /// The outlined name `m` (earlier output) into the typed line, quoted for
@@ -2960,6 +2991,9 @@ pub fn insertName(w: *JobWindow, m: *const FileOpener.Mark) bool {
     if (!w.beforeInput(b) or !a.before(b)) return false;
     const name = w.markText(m) orelse return false;
     defer w.gpa.free(name);
+    // After `cd ` / `pushd `: a file's path as its folder's.
+    var dbuf: [4200]u8 = undefined;
+    if (!m.folder) if (w.folderArg(name, &dbuf)) |dir| return w.clickInsert(dir);
     var buf: [8400]u8 = undefined;
     var out: std.Io.Writer = .fixed(&buf);
     const plain = for (name) |ch| {

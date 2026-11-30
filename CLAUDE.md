@@ -721,8 +721,10 @@ the shell. Users expect it to behave like a shell in a terminal.
   paste lost all but ~10 lines). **Paste after `cd ` / `pushd `**
   (2026-11-30, the user's; `src/ui/cd_paste.zig`, unit-tested;
   `JobWindow.wantsFolder`: the typed cells up to the cursor are only
-  the command and blanks; `App.pasteClip` / `folderPaste`): copied text
-  (the clipboard, a Paste ▸ entry) that is one path with a `/` naming an
+  the command and blanks; `JobWindow.folderArg`, from `App.pasteClip`
+  and the click insert, `insertName` (not a folder mark) / `insertSel`):
+  copied text (the clipboard, a Paste ▸ entry) or a name / selection
+  clicked while typing that is one path with a `/` naming an
   existing non-folder (relative = the window's folder, `~/` home) is
   pasted as its folder part, as written (`~/a/b.c` → `~/a`), quoted when
   needed (`writeArg`, `~/` outside the quotes); "#N: pasted the folder

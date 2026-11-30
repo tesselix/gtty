@@ -2,7 +2,8 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Paste after `cd ` / `pushd `: a file's path becomes its folder's; a bare
 # name stays as it is. Files on gtty's file clipboard: the paste menu gets
-# "Paste Folder Path", selected. Run in a scratch folder:
+# "Paste Folder Path", selected. A click on a name while `cd ` is typed
+# types the folder the same way. Run in a scratch folder:
 #   mkdir -p w/sub && cd w && touch sub/notes.txt
 #   gtty --script $REPO/test/cd-paste.gt
 # Shots go to the folder above. (`/text` drops a trailing blank: `cd x`
@@ -67,4 +68,23 @@
 /key enter
 /wait 400
 /shot ../p5-menu-pasted.bmp
+/key ctrl+c
+/wait 300
+# a click on a name while `cd ` is typed (typed at the cursor): the folder
+/text cd x
+/key backspace
+/move 60 66
+/wait 300
+/click 60 66
+/wait 400
+/shot ../p6-click-full.bmp
+/key ctrl+c
+/wait 300
+/text cd x
+/key backspace
+/move 40 102
+/wait 300
+/click 40 102
+/wait 400
+/shot ../p7-click-rel.bmp
 /quit

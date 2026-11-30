@@ -2040,43 +2040,14 @@ fn pasteInto(app: *App, job: ?*JobWindow) void {
 }
 
 /// Copied text pasted (the clipboard, a paste history entry): after `cd `
-/// / `pushd ` a file's path becomes its folder's (`folderPaste`).
+/// / `pushd ` a file's path becomes its folder's (`JobWindow.folderArg`).
 fn pasteClip(app: *App, job: ?*JobWindow, text: []const u8) void {
     var buf: [4200]u8 = undefined;
-    if (job) |w| if (app.folderPaste(w, text, &buf)) |dir| {
+    if (job) |w| if (w.folderArg(text, &buf)) |dir| {
         app.pasteText(w, dir);
         return app.sayFmt("#{d}: pasted the folder of {s}", .{ w.serial, std.fs.path.basename(std.mem.trim(u8, text, " \t\r\n")) }, app.theme.ok);
     };
     app.pasteText(job, text);
-}
-
-/// `text` is a file's path (local; relative to `w`'s folder, `~/` home)
-/// and `w`'s shell has `cd ` / `pushd ` typed: the folder part, as written
-/// and quoted for the shell (in `buf`). Null: paste `text` as it is (a
-/// bare name, a folder, nothing there, anything else).
-fn folderPaste(app: *App, w: *JobWindow, text: []const u8, buf: []u8) ?[]const u8 {
-    const path = cd_paste.pathOf(text) orelse return null;
-    if (!w.wantsFolder()) return null;
-    var rbuf: [4096]u8 = undefined;
-    if (w.remoteNow(&rbuf) != null) return null;
-    var fbuf: [4096]u8 = undefined;
-    var pbuf: [8400]u8 = undefined;
-    const full = if (path[0] == '/')
-        std.fmt.bufPrintZ(&pbuf, "{s}", .{path})
-    else if (std.mem.startsWith(u8, path, "~/"))
-        std.fmt.bufPrintZ(&pbuf, "{s}{s}", .{ std.mem.span(c.getenv("HOME") orelse return null), path[1..] })
-    else blk: {
-        const d = w.folder(&fbuf);
-        if (d.len == 0) return null;
-        break :blk std.fmt.bufPrintZ(&pbuf, "{s}/{s}", .{ d, path });
-    };
-    var st: c.struct_stat = undefined;
-    if (c.stat((full catch return null).ptr, &st) != 0) return null;
-    if (st.st_mode & 0o170000 == 0o040000) return null; // a folder: as it is
-    _ = app;
-    var out: std.Io.Writer = .fixed(buf);
-    cd_paste.writeArg(&out, cd_paste.folderOf(path)) catch return null;
-    return out.buffered();
 }
 
 /// The one folder the files on gtty's file clipboard are in (a folder
