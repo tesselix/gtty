@@ -229,7 +229,8 @@ open selects its text.
 - **Paste after `cd `** (or `pushd `): when what you paste is the path of
   a file (`/a/b/notes.txt`, `~/src/main.c`, `sub/notes.txt`), gtty
   pastes the folder it is in (`/a/b`, `~/src`, `sub`), so Enter takes
-  you there. A bare name, a folder or anything else is pasted as it is.
+  you there. Clicking such a path in earlier output while `cd ` is
+  typed does the same. A bare name, a folder or anything else is pasted as it is.
 - **Right click** a window's text or the prompt: **Copy** and **Paste**.
   In a window, also **Open Folder in Finder** and **Get Folder Info** (on
   Linux **Open Folder in Files** and **Folder Properties**) for the
