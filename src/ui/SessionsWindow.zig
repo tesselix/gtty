@@ -29,6 +29,7 @@ const Gfx = @import("../render/Gfx.zig");
 const Rect = Gfx.Rect;
 const Sessions = @import("../core/Sessions.zig");
 const LineEdit = @import("LineEdit.zig");
+const Modal = @import("Modal.zig");
 
 const SessionsWindow = @This();
 
@@ -501,25 +502,10 @@ pub fn render(s: *SessionsWindow, theme: *const Theme) void {
             // Scrolled to keep the cursor in view; the selection under
             // the text.
             const cols: usize = @intFromFloat(@max(@floor((box.w - @round(8 * ui)) / f.cell_w), 1));
-            const first: usize = if (e.cursor + 1 > cols) e.cursor + 1 - cols else 0;
+            const first = Modal.fieldFirst(e, cols);
             const x0 = box.x + @round(4 * ui);
-            const sl = e.selection();
-            if (sl[1] > sl[0]) {
-                const lo = @max(sl[0], first);
-                if (sl[1] > lo) g.fill(.{
-                    .x = x0 + @as(f32, @floatFromInt(lo - first)) * f.cell_w,
-                    .y = ty,
-                    .w = @as(f32, @floatFromInt(sl[1] - lo)) * f.cell_w,
-                    .h = f.cell_h,
-                }, theme.selection);
-            }
-            var cx = x0;
-            for (e.chars()[first..]) |cp| {
-                if (cx > box.x + box.w) break;
-                g.glyphAt(f, cx, ty, cp, theme.prompt_fg);
-                cx += f.cell_w;
-            }
-            const cur_x = x0 + @as(f32, @floatFromInt(e.cursor - first)) * f.cell_w;
+            Modal.drawChars(e, g, f, x0, ty, first, cols + 2, theme.prompt_fg, theme.selection);
+            const cur_x = Modal.cursorX(e, f, x0, first);
             g.fill(.{ .x = cur_x, .y = ty, .w = @max(@round(2 * ui), 1), .h = f.cell_h }, theme.cursor);
             g.clip(list_r);
         } else {

@@ -1,0 +1,26 @@
+# SPDX-FileCopyrightText: 2026 Sagi Forbes Nagar
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Synchronized output (mode 2026): a redraw is shown whole or not at all.
+# Run from the repo:  zig build && zig-out/bin/gtty --script test/sync-frames.gt
+# Expected: s1 "answer: …[?2026;2$y…" (known, off); /tmp/gtty-sync-frames holds
+# every picture drawn during ten slow redraws: from the first "frame 1" on
+# none may show an empty screen (with `bare` instead of `frames` most do);
+# s2 "this frame never ends", shown though its frame is still open, and
+# s3 the shell works after it.
+/s bash
+/wait 1500
+/type test/sync-frames.sh ask
+/wait 600
+/shot s1.bmp
+/record start /tmp/gtty-sync-frames 60
+/type test/sync-frames.sh frames
+/wait 2200
+/record stop
+/type clear; test/sync-frames.sh never
+/wait 600
+/shot s2.bmp
+/wait 1800
+/type echo still here
+/wait 400
+/shot s3.bmp
+/quit

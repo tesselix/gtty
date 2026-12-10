@@ -237,6 +237,9 @@ just work:
   when the window gets wider, and long paths and addresses stay whole.
 - **Reading back while a build runs.** Scroll up and the text stays where
   it is while new output comes in.
+- **No flicker, no half-drawn screens.** When a program marks where a
+  redraw starts and ends, as Neovim and Zellij do, gtty shows the whole
+  frame at once (synchronized output).
 - **Search everything, not just the screen.** ⌘F (Linux: Ctrl+Shift+F)
   searches the window's whole scrollback, 65,536 lines by default, and
   shows where you are (`3/17`).
@@ -253,7 +256,8 @@ just work:
 - **ssh without "unknown terminal type".** Nothing to install on the other
   side: colors and full-screen programs just work.
 - **Accents and wide characters.** é, שָׁ, 漢字 and 😀 are drawn properly,
-  and copying gives back exactly what was printed.
+  in the prompt and in every text field too, and copying gives back
+  exactly what was printed.
 - **Keys that arrive.** Ctrl, Shift and Alt with the arrows, Delete, Page
   Up / Down and the function keys reach your programs (F11 is gtty's
   maximize). On a Mac, a setting makes Option the Meta key.

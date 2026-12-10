@@ -40,6 +40,7 @@ const JobWindow = @import("JobWindow.zig");
 const ChipUi = @import("ChipUi.zig");
 const text_mod = @import("text.zig");
 const Prompt = @import("Prompt.zig");
+const LineEdit = @import("LineEdit.zig");
 
 const Peek = @This();
 
@@ -533,10 +534,7 @@ pub fn key(p: *Peek, k: c.SDL_Keycode) Action {
             if (opts.len > 0) return p.takeOption(opts[0]);
         },
         c.SDLK_BACKSPACE => if (p.filter.items.len > 0) {
-            // Drop the last code point.
-            var i = p.filter.items.len - 1;
-            while (i > 0 and p.filter.items[i] & 0xc0 == 0x80) i -= 1;
-            p.filter.shrinkRetainingCapacity(i);
+            p.filter.shrinkRetainingCapacity(LineEdit.lastChar(p.filter.items));
             return .filter;
         },
         else => return .none,

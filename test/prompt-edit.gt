@@ -8,6 +8,13 @@
 # selected (⌥⇧←), p3 "replaced" (⌘⇧← then typing over it), p4 "replaced"
 # selected (double click), p5 the find box "hello wZorld" (a click in it),
 # p6 "hello" selected (double click in the box).
+# Wide characters and accents (漢 and emoji two cells, e + U+0301 one):
+# w0 "a😀漢é b" at full width; w1 "a|😀|漢|é| |b" (a click between each
+# pair; left half = before, right half = after); w2 😀漢 selected; w3 the
+# é gone with one Backspace: "a😀漢 b"; w4 漢 alone on the second line
+# (one cell was left on the first); w5 both lines full: scrolled, the
+# cursor at the end; w6 / w7 the same text in the find box, "a😀|漢é b",
+# then 漢 selected.
 /s zsh
 /wait 1500
 /click 500 690
@@ -38,4 +45,52 @@
 /dclick 820 22
 /wait 300
 /shot p6.bmp
+/key escape
+/key escape
+/click 500 690
+/text a😀漢é b
+/wait 300
+/shot w0.bmp
+/click 121 657
+/text |
+/click 115 657
+/text |
+/click 101 657
+/text |
+/click 85 657
+/text |
+/click 78 657
+/text |
+/wait 300
+/shot w1.bmp
+/key cmd+right
+/key shift+cmd+left
+/text a😀漢é b
+/down 76 657
+/glide 104 657 200
+/up 104 657
+/wait 300
+/shot w2.bmp
+/click 115 657
+/key backspace
+/wait 300
+/shot w3.bmp
+/key cmd+right
+/key shift+cmd+left
+/text xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx漢
+/wait 300
+/shot w4.bmp
+/text 漢漢漢漢漢漢漢漢漢漢漢漢漢漢漢漢漢漢漢漢漢漢漢漢漢漢漢漢漢漢漢漢漢漢漢漢漢漢漢漢漢漢漢漢漢漢漢漢漢漢漢漢漢漢漢漢漢漢漢漢漢漢漢漢漢漢漢漢漢漢漢漢漢漢漢漢漢漢漢漢
+/wait 300
+/shot w5.bmp
+/key escape
+/key cmd+f
+/text a😀漢é b
+/click 829 22
+/text |
+/wait 300
+/shot w6.bmp
+/key shift+right
+/wait 300
+/shot w7.bmp
 /quit

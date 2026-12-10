@@ -31,6 +31,7 @@ const LineEdit = @import("LineEdit.zig");
 const Modal = @This();
 const Rect = Gfx.Rect;
 const Theme = color.Theme;
+const Rgb = color.Rgb;
 
 pub const max_buttons = 3;
 pub const default_timeout_ms: u64 = 10_000;
@@ -187,7 +188,25 @@ pub fn click(m: *const Modal, x: f32, y: f32) ?usize {
 /// The first character shown in a field `cols` wide (the cursor stays in
 /// view).
 pub fn fieldFirst(e: *const LineEdit, cols: usize) usize {
-    return if (e.cursor + 1 > cols) e.cursor + 1 - cols else 0;
+    return LineEdit.scrollStart(e.chars(), &.{cols}, e.cursor);
+}
+
+/// A field's characters from `first` on in one row at (x, y), at most
+/// `cols` cells of them; `sel`: the selection's background under it.
+pub fn drawChars(e: *const LineEdit, gfx: *Gfx, font: *Gfx.Face, x: f32, y: f32, first: usize, cols: usize, col: Rgb, sel: ?Rgb) void {
+    const s = e.chars();
+    const sl = e.selection();
+    var flow: LineEdit.Flow = .{ .s = s, .i = first, .widths = &.{cols} };
+    while (flow.next()) |it| {
+        const cx = x + @as(f32, @floatFromInt(it.col)) * font.cell_w;
+        if (sel) |bg| if (it.at >= sl[0] and it.at < sl[1]) gfx.fill(.{ .x = cx, .y = y, .w = font.cell_w * @as(f32, @floatFromInt(it.cells)), .h = font.cell_h }, bg);
+        if (it.cells > 0) gfx.glyphCells(font, cx, y, s[it.at], s[it.at + 1 .. it.end], it.cells, col);
+    }
+}
+
+/// The x of the cursor, the text drawn from `first` on at `x`.
+pub fn cursorX(e: *const LineEdit, font: *const Gfx.Face, x: f32, first: usize) f32 {
+    return x + @as(f32, @floatFromInt(LineEdit.cellsOf(e.chars()[first..e.cursor]))) * font.cell_w;
 }
 
 /// The input field: its text (scrolled to keep the cursor in view), the
@@ -201,25 +220,10 @@ pub fn drawField(e: *const LineEdit, gfx: *Gfx, t: *const Theme, font: *Gfx.Face
     const cols: usize = @intFromFloat(@max(@floor(inner.w / font.cell_w), 1));
     const first = fieldFirst(e, cols);
     const ty = r.y + @round((r.h - font.cell_h) / 2);
-    const sel = e.selection();
-    if (active and sel[1] > sel[0]) {
-        const a = @max(sel[0], first);
-        if (sel[1] > a) gfx.fill(.{
-            .x = inner.x + @as(f32, @floatFromInt(a - first)) * font.cell_w,
-            .y = ty,
-            .w = @as(f32, @floatFromInt(sel[1] - a)) * font.cell_w,
-            .h = font.cell_h,
-        }, t.selection);
-    }
-    var x = inner.x;
-    for (e.chars()[first..]) |cp| {
-        if (x > inner.x + inner.w) break;
-        gfx.glyphAt(font, x, ty, cp, t.prompt_fg);
-        x += font.cell_w;
-    }
+    // (+ 2: the character cut at the right edge.)
+    drawChars(e, gfx, font, inner.x, ty, first, cols + 2, t.prompt_fg, if (active) t.selection else null);
     if (!active) return;
-    const cx = inner.x + @as(f32, @floatFromInt(e.cursor - first)) * font.cell_w;
-    gfx.caret(.{ .x = cx, .y = ty, .w = @max(@round(2 * ui), 1), .h = font.cell_h }, t.cursor);
+    gfx.caret(.{ .x = cursorX(e, font, inner.x, first), .y = ty, .w = @max(@round(2 * ui), 1), .h = font.cell_h }, t.cursor);
 }
 
 /// Draw it centered in `area` over a dimmed `screen` (fonts: `font` for
@@ -248,7 +252,7 @@ pub fn draw(m: *Modal, gfx: *Gfx, t: *const Theme, font: *Gfx.Face, small: *Gfx.
     const field_h = if (m.edit != null) @round(font.cell_h * 1.7) + pad * 0.6 else 0;
     const err_h = if (m.err.len > 0) line_h else 0;
     if (m.err.len > 0) text_w = @max(text_w, Gfx.textWidth(font, m.err.get()));
-    if (m.edit) |*e| text_w = @max(text_w, @min(@as(f32, @floatFromInt(e.len + 2)) * font.cell_w, 560 * ui));
+    if (m.edit) |*e| text_w = @max(text_w, @min(@as(f32, @floatFromInt(LineEdit.cellsOf(e.chars()) + 2)) * font.cell_w, 560 * ui));
 
     const bw = @min(@max(@max(text_w, foot_w) + 2 * pad, @round(360 * ui)), screen.w - 2 * pad);
     const bh = title_h + pad + @as(f32, @floatFromInt(lines)) * line_h + field_h + err_h + pad + btn_h + pad + bar_h;

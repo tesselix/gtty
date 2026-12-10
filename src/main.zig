@@ -119,6 +119,7 @@ pub fn main(init: std.process.Init.Minimal) !void {
 test {
     _ = @import("core/color.zig");
     _ = @import("core/Screen.zig");
+    _ = @import("core/FrameHold.zig");
     _ = @import("core/wcwidth.zig");
     _ = @import("core/compose.zig");
     _ = @import("core/web_link.zig");

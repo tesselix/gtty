@@ -594,6 +594,15 @@ the shell. Users expect it to behave like a shell in a terminal.
   places the cursor (Shift extends), double click a word, triple all,
   drag selects; the right-click menu's Copy takes its selection. Test:
   `test/prompt-edit.gt`.
+  **Wide characters in typed text** (2026-12-10; `src/ui/LineEdit.zig`,
+  pure, unit-tested): the prompt and every field place their text through
+  `Flow` / `spotOf` / `posAt` / `scrollStart` (never count characters as
+  columns): 漢 / 😀 two cells, one that doesn't fit at the end of the
+  prompt's first line goes to the second; an accent none, drawn with and
+  (`nextPos` / `prevPos`, `lastChar` for UTF-8 buffers) moved over and
+  deleted with the character before it. One-line fields draw with
+  `Modal.drawChars` + `cursorX` (`drawField`, the find box, the Session
+  Manager's rename).
 - **Copy last input** (added 2026-10-20; right-click menu row under Copy
   last output, `Menu.edit_input`): only while a shell waits at its
   prompt after running a command (`JobWindow.lastInput`: the command line
@@ -1672,6 +1681,18 @@ decisions; items marked *open* are undecided.
   ≤ `settle_ms` (2) apart (`Process.waitOutput`, `gtty_wait_readable`),
   so a frame written line by line isn't drawn half done (the text
   jumped; docker writes its progress one line per write).
+  **Synchronized output** (2026-12-10; mode 2026, `Screen.sync`,
+  `src/core/FrameHold.zig`, pure, unit-tested; `JobWindow.frame`): from
+  `ESC[?2026h` (`feedToSync` stops right after it) to `ESC[?2026l` the
+  bytes are held, then fed in one go, so a half-drawn frame is never
+  shown. Let go after 150 ms, at 4 MB, when the job exits and before a
+  handoff (`handoffCard`); then shown as it comes until the next start.
+  The log gets the bytes at once (`Screen.fed` counts only what the
+  screen got). **Mode questions** (DECRQM, `ESC[?<mode>$p` →
+  `modeQuery`): 1 on / 2 off for every mode in `privateMode`, 0 for the
+  rest: a mode added there goes in both. Not yet tried with a real
+  program that uses it (Neovim, Zellij). Test: `test/sync-frames.gt`
+  (records every picture; `test/sync-frames.sh`).
 - `src/core/Tee.zig` — every job's full raw output in
   `$TMPDIR/gtty-<pid>/job-<serial>.log`; deleted with the window / on exit,
   stale folders swept at start. Copy-all rebuilds from it after rows drop.
