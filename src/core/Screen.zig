@@ -240,7 +240,7 @@ bracketed_paste: bool = false,
 /// (`takeReplies`). Prompts (gh's, any Go `survey` one, …) ask where the
 /// cursor is and wait for the answer: without it they hang, echoing
 /// nothing.
-reply_buf: [256]u8 = undefined,
+reply_buf: [1024]u8 = undefined,
 reply_len: usize = 0,
 /// The scroll region (`ESC[t;br`, rows of the live screen, 0-based,
 /// inclusive): a line feed on its last row (or a reverse index on its
@@ -282,6 +282,9 @@ g1_on: bool = false,
 /// TERM xterm-256color (`smir` / `rmir`): typing inside a line in nano.
 /// Off at the shell's prompt and `ESC c`.
 insert_mode: bool = false,
+/// Synchronized output (mode 2026): the program is in the middle of a
+/// redraw. FrameHold keeps the bytes back until it is done.
+sync: bool = false,
 /// The body's text and background colors (the theme's, set by the window
 /// as it draws): the answers to OSC 10 / 11 `?` (Emacs and vim ask, to
 /// pick colors for a dark or a light background).
@@ -304,8 +307,11 @@ params: [32]u32 = @splat(0),
 /// (`4:3`, `38:2::r:g:b`), not a code of its own.
 param_sub: [32]bool = @splat(false),
 /// The CSI being read had an intermediate byte other than a space
-/// (`ESC[1$r`): another command than the final byte alone; ignored.
+/// (`ESC[1$r`): another command than the final byte alone; ignored, but
+/// for the question about a mode (`ESC[?…$p`). `csi_inter`: that byte, 0
+/// when there were several.
 csi_other: bool = false,
+csi_inter: u8 = 0,
 nparams: usize = 0,
 param_started: bool = false,
 private: u8 = 0,
@@ -436,6 +442,18 @@ pub fn feed(s: *Screen, bytes: []const u8) void {
         s.fed += 1;
     }
     s.generation +%= 1;
+}
+
+/// `feed`, up to the start of a synchronized frame (`sync` is on then):
+/// how many bytes were read, the start itself included.
+pub fn feedToSync(s: *Screen, bytes: []const u8) usize {
+    defer s.generation +%= 1;
+    for (bytes, 1..) |b, n| {
+        s.feedByte(b);
+        s.fed += 1;
+        if (s.sync) return n;
+    }
+    return bytes.len;
 }
 
 fn feedByte(s: *Screen, b: u8) void {
@@ -582,6 +600,7 @@ fn escape(s: *Screen, b: u8) void {
             s.mouseOff();
             s.charsetsOff();
             s.insert_mode = false;
+            s.sync = false;
             s.cur_link = 0;
             s.cursor_shape = .bar;
             s.clear();
@@ -615,6 +634,7 @@ fn oscEnd(s: *Screen) void {
             s.mouseOff();
             s.charsetsOff();
             s.insert_mode = false;
+            s.sync = false;
             s.cur_link = 0;
             s.cursor_shape = .bar;
         },
@@ -637,6 +657,7 @@ fn oscEnd(s: *Screen) void {
             s.mouseOff();
             s.charsetsOff();
             s.insert_mode = false;
+            s.sync = false;
             s.cur_link = 0;
             s.cursor_shape = .bar;
             s.at_prompt = true;
@@ -808,7 +829,10 @@ fn csi(s: *Screen, b: u8) void {
         },
         '?', '>', '<', '=' => s.private = b,
         ' ' => s.csi_space = true,
-        0x21...0x2f => s.csi_other = true,
+        0x21...0x2f => {
+            s.csi_inter = if (s.csi_other) 0 else b;
+            s.csi_other = true;
+        },
         0x40...0x7e => {
             s.state = .ground;
             s.dispatchCsi(b);
@@ -850,8 +874,30 @@ fn privateMode(s: *Screen, final: u8) void {
         1006 => s.mouse_enc = if (on) .sgr else if (s.mouse_enc == .sgr) .x10 else s.mouse_enc,
         1015 => s.mouse_enc = if (on) .urxvt else if (s.mouse_enc == .urxvt) .x10 else s.mouse_enc,
         2004 => s.bracketed_paste = on,
+        2026 => s.sync = on,
         else => {},
     };
+}
+
+/// DECRQM, `ESC[?<mode>$p`: is a private mode on (1), off (2), or not
+/// known here (0)? Every mode `privateMode` knows.
+fn modeQuery(s: *Screen) void {
+    const p = s.params[0];
+    const on: ?bool = switch (p) {
+        1 => s.app_cursor,
+        9 => s.mouse == .press,
+        25 => !s.cursor_hidden,
+        47, 1047, 1049 => s.alt != null,
+        1000 => s.mouse == .click,
+        1002 => s.mouse == .drag,
+        1003 => s.mouse == .motion,
+        1006 => s.mouse_enc == .sgr,
+        1015 => s.mouse_enc == .urxvt,
+        2004 => s.bracketed_paste,
+        2026 => s.sync,
+        else => null,
+    };
+    s.reply("\x1b[?{d};{d}$y", .{ p, @as(u8, if (on) |x| (if (x) 1 else 2) else 0) });
 }
 
 pub const MouseMode = enum { off, press, click, drag, motion };
@@ -959,7 +1005,10 @@ fn query(s: *Screen, final: u8) void {
 }
 
 fn dispatchCsi(s: *Screen, final: u8) void {
-    if (s.csi_other) return;
+    if (s.csi_other) {
+        if (s.csi_inter == '$' and final == 'p' and s.private == '?') s.modeQuery();
+        return;
+    }
     if (final == 'n' or final == 'c') return s.query(final);
     if (s.private != 0) return s.privateMode(final);
     if (s.csi_space) {
@@ -2786,4 +2835,29 @@ test "a program's copy (OSC 52)" {
     const t = try textOf(&s);
     defer gpa.free(t);
     try std.testing.expectEqualStrings("x", t);
+}
+
+test "questions about modes (DECRQM), answered in order" {
+    const t = std.testing;
+    var s = Screen.init(t.allocator);
+    defer s.deinit();
+    s.resize(20, 4);
+    s.feed("\x1b[?2026$p\x1b[?2027$p\x1b[c");
+    try t.expectEqualStrings("\x1b[?2026;2$y\x1b[?2027;0$y\x1b[?62;22c", s.takeReplies());
+    for ([_]u32{ 1, 9, 25, 47, 1000, 1002, 1003, 1006, 1015, 1047, 1049, 2004, 2026 }) |m| {
+        for ([_]u8{ 'h', 'l' }, 1..) |c, v| {
+            var in: [40]u8 = undefined;
+            s.feed(try std.fmt.bufPrint(&in, "\x1b[?{d}{c}\x1b[?{d}$p", .{ m, c, m }));
+            var want: [40]u8 = undefined;
+            try t.expectEqualStrings(try std.fmt.bufPrint(&want, "\x1b[?{d};{d}$y", .{ m, v }), s.takeReplies());
+        }
+    }
+    // Other commands with a `$`, or more than one such byte: no answer.
+    s.feed("\x1b[?2026$r\x1b[?2026!$p\x1b[2026$p");
+    try t.expectEqualStrings("", s.takeReplies());
+    // A program killed inside a frame: over at the prompt and at a reset.
+    s.feed("\x1b[?2026h\x1b]133;D;0\x07");
+    try t.expect(!s.sync);
+    s.feed("\x1b[?2026h\x1bc");
+    try t.expect(!s.sync);
 }

@@ -361,6 +361,9 @@ back exactly what the program printed. The same goes for what you type in
 the gtty prompt, the find box and gtty's other text fields: a letter and
 its accent are one step for the arrows and Backspace.
 
+A program that marks where a redraw starts and ends (synchronized output,
+mode 2026) is shown a whole frame at a time, never a half-drawn one.
+
 Word jumps and marking work in zsh and bash windows (`s`) while the shell
 waits for your input. On macOS, Ctrl ← / → switch desktops unless you
 turn that off (System Settings → Keyboard → Keyboard Shortcuts → Mission

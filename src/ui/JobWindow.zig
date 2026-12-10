@@ -45,6 +45,7 @@ const FileFx = @import("FileFx.zig");
 const sdk = @import("gtty");
 const Dialog = @import("Dialog.zig");
 const LineEdit = @import("LineEdit.zig");
+const FrameHold = @import("../core/FrameHold.zig");
 const Modal = @import("Modal.zig");
 const find = @import("find.zig");
 const cd_paste = @import("cd_paste.zig");
@@ -140,6 +141,8 @@ from: ?ids.Id = null,
 title: []u8,
 proc: Process,
 out: Screen,
+/// Output of a redraw the program hasn't finished (mode 2026).
+frame: FrameHold = .{},
 /// All of the job's output (the Screen keeps only the last rows).
 log: ?Tee.Log = null,
 focused: bool = false,
@@ -500,6 +503,7 @@ pub fn destroy(w: *JobWindow, reaper: *Process.Reaper) void {
     for (w.links.items) |l| w.gpa.free(l.target);
     w.links.deinit(w.gpa);
     w.folder_now.deinit(w.gpa);
+    w.frame.deinit(w.gpa);
     w.out.deinit();
     w.gpa.free(w.title);
     w.gpa.destroy(w);
@@ -515,6 +519,9 @@ const replay_max: u64 = 16 * 1024 * 1024;
 /// the descriptors in `fds` (the PTY and the keeper's status pipe while
 /// the job runs, the output file), how many; the rest as message lines.
 pub fn handoffCard(w: *JobWindow, m: *Handoff.Writer, fds: *[Handoff.max_fds]c_int) usize {
+    // A frame being held: shown, its questions answered (the other gtty
+    // reads it in the log, and doesn't answer).
+    if (w.frame.release(w.gpa, &w.out)) w.sendReplies();
     var n: usize = 0;
     const live = w.proc.running() and w.proc.status_fd >= 0 and w.proc.out_open;
     m.put("kind", @tagName(w.kind));
@@ -626,6 +633,7 @@ pub fn adopt(gpa: std.mem.Allocator, gfx: *Gfx, uid: ids.Id, serial: u32, m: Han
             const skip = if (from == 0) 0 else if (std.mem.indexOfScalar(u8, bytes, '\n')) |i| i + 1 else 0;
             w.out.fed = from + skip;
             w.out.feed(bytes[skip..]);
+            w.out.sync = false; // a frame cut by the move goes on as it comes
             _ = w.out.takeReplies(); // answered back then
             if (w.out.takeClip()) |t| gpa.free(t); // and copied
         }
@@ -653,6 +661,15 @@ pub fn adopt(gpa: std.mem.Allocator, gfx: *Gfx, uid: ids.Id, serial: u32, m: Han
 
 // ------------------------------------------------------------ process I/O
 
+/// Answers to the program's queries (cursor position, …) go straight to
+/// it: not typing, so neither mirrored nor refused (sync typing).
+fn sendReplies(w: *JobWindow) void {
+    const replies = w.out.takeReplies();
+    if (replies.len == 0) return;
+    trace.bytes("to", w.serial, replies);
+    w.proc.write(replies);
+}
+
 /// Drain pending output from the child into the screen. Returns true if
 /// anything changed (new output or exit).
 pub fn pump(w: *JobWindow, gfx: *Gfx) bool {
@@ -669,28 +686,30 @@ pub fn pump(w: *JobWindow, gfx: *Gfx) bool {
     // in many small writes: while they keep coming (`settle_ms` apart at
     // most), read on, so a half-drawn frame isn't shown (the text would
     // seem to jump).
+    // One that says when its frame starts and ends (mode 2026): `frame`
+    // keeps the bytes back until it is whole.
+    var got = false;
     while (budget > 0 and c.SDL_GetTicksNS() < deadline) {
         const chunk = w.proc.read(.out, &buf) orelse {
-            if (!changed or !w.proc.waitOutput(settle_ms)) break;
+            if (!got or !w.proc.waitOutput(settle_ms)) break;
             continue;
         };
         if (w.log) |*l| l.write(chunk);
-        w.out.feed(chunk);
-        // Answers to the program's queries (cursor position, …) go straight
-        // to it: not typing, so neither mirrored nor refused (sync typing).
-        const replies = w.out.takeReplies();
-        if (replies.len > 0) {
-            trace.bytes("to", w.serial, replies);
-            w.proc.write(replies);
-        }
+        got = true;
+        budget -|= chunk.len;
+        if (!w.frame.take(w.gpa, &w.out, chunk, c.SDL_GetTicks())) continue;
+        changed = true;
+        w.sendReplies();
         // A keyboard selection ends where the shell put its cursor.
         if (w.key_sel) if (w.out.sel) |*sel| {
             sel.head = w.cursorPos();
         };
-        budget -|= chunk.len;
-        changed = true;
     }
-    if (changed) if (w.log) |*l| l.flush(); // readable from outside as it comes
+    if (w.frame.late(&w.out, c.SDL_GetTicks()) and w.frame.release(w.gpa, &w.out)) {
+        changed = true;
+        w.sendReplies();
+    }
+    if (got) if (w.log) |*l| l.flush(); // readable from outside as it comes
     if (changed) {
         const now = c.SDL_GetTicks();
         if (now -| w.key_ms > echo_wait_ms) w.busy_ms = now;
@@ -734,6 +753,7 @@ pub fn pump(w: *JobWindow, gfx: *Gfx) bool {
         w.proc.killHard();
     }
     if (w.proc.pollExit()) {
+        _ = w.frame.release(w.gpa, &w.out); // what it left unfinished
         if (w.closed_by_user) w.proc.exit_code = 0;
         w.ended_ms = c.SDL_GetTicks();
         if (w.kill_ms == 0) w.last_activity_ms = w.ended_ms; // a close / kill request already counted
