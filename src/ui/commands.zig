@@ -77,6 +77,9 @@ pub const Command = union(enum) {
     /// /key <keys> — press a key through the real keyboard path, e.g.
     /// `ctrl+shift+left`, `cmd+right`, `backspace` (for scripts).
     key: []const u8,
+    /// /hold <keys> — a key held until it repeats once, then let go, as
+    /// SDL's own events (for scripts).
+    hold: []const u8,
     /// /click <x> <y> — left click at window coordinates (for scripts).
     click: struct { x: f32, y: f32 },
     /// /rclick <x> <y> — right click at window coordinates (for scripts).
@@ -337,6 +340,7 @@ pub fn parseGtty(text: []const u8, explicit: bool) Command {
     }
     if (eq(sub, "type")) return .{ .type = rest };
     if (eq(sub, "text")) return .{ .text = rest };
+    if (eq(sub, "hold")) return if (rest.len > 0) .{ .hold = rest } else .{ .bad = "/hold ctrl+shift+left" };
     if (eq(sub, "key")) return if (rest.len > 0) .{ .key = rest } else .{ .bad = "/key ctrl+shift+left" };
     if (eq(sub, "wait")) return .{ .wait = std.fmt.parseInt(u32, rest, 10) catch 500 };
     if (eq(sub, "dialog")) return .{ .dialog = rest };

@@ -938,6 +938,17 @@ pub fn syncBytes(w: *JobWindow, bytes: []const u8) void {
     if (w.sync == .follower) w.input(bytes);
 }
 
+/// One key or the text it typed, already in this window's own encoding
+/// (App's `typeKey` writes it for the source window and for each read-only
+/// one, so it isn't mirrored here). `quiet`: a release, or Shift and the
+/// like alone: not typing, so the view stays where it is.
+pub fn keyBytes(w: *JobWindow, bytes: []const u8, quiet: bool) void {
+    if (w.dialog_open != null) return;
+    if (!quiet) return w.input(bytes);
+    trace.bytes("to", w.serial, bytes);
+    w.proc.write(bytes);
+}
+
 fn mirror(w: *JobWindow, bytes: []const u8) void {
     if (w.sync != .source) return;
     if (sync_hook) |h| h.f(h.ctx, w, bytes);
@@ -2502,7 +2513,7 @@ pub fn wheelToProgram(w: *JobWindow, x: f32, y: f32, dy: f32, mods: u8) bool {
             w.mouse_cell = null;
             _ = w.reportMouse(.press, if (up) 64 else 65, x, y, mods);
         } else {
-            const key = if (w.out.app_cursor) (if (up) "\x1bOA" else "\x1bOB") else (if (up) "\x1b[A" else "\x1b[B");
+            const key = if (w.out.app_cursor and !w.out.keyFlags().any()) (if (up) "\x1bOA" else "\x1bOB") else (if (up) "\x1b[A" else "\x1b[B");
             for (0..3) |_| w.writeMouse(key);
         }
     }

@@ -364,6 +364,13 @@ its accent are one step for the arrows and Backspace.
 A program that marks where a redraw starts and ends (synchronized output,
 mode 2026) is shown a whole frame at a time, never a half-drawn one.
 
+A program that asks for the kitty keyboard protocol, as Neovim does, can
+tell keys apart that look the same to older programs: Ctrl+I and Tab,
+Shift+Enter and Enter. There is nothing to turn on, and gtty's own
+shortcuts still come first. Shortcuts keep working with a Hebrew or
+Cyrillic keyboard layout. On macOS, ⌥ counts as Alt there only with
+**Option key as Meta** on.
+
 Word jumps and marking work in zsh and bash windows (`s`) while the shell
 waits for your input. On macOS, Ctrl ← / → switch desktops unless you
 turn that off (System Settings → Keyboard → Keyboard Shortcuts → Mission

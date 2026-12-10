@@ -120,6 +120,8 @@ test {
     _ = @import("core/color.zig");
     _ = @import("core/Screen.zig");
     _ = @import("core/FrameHold.zig");
+    _ = @import("core/kitty_keys.zig");
+    _ = @import("ui/sdl_keys.zig");
     _ = @import("core/wcwidth.zig");
     _ = @import("core/compose.zig");
     _ = @import("core/web_link.zig");

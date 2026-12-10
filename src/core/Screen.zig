@@ -21,6 +21,7 @@ const std = @import("std");
 const color = @import("color.zig");
 const wcwidth = @import("wcwidth.zig");
 const web_link = @import("web_link.zig");
+const kitty_keys = @import("kitty_keys.zig");
 const Color = color.Color;
 
 pub const Attrs = packed struct(u8) {
@@ -285,6 +286,11 @@ insert_mode: bool = false,
 /// Synchronized output (mode 2026): the program is in the middle of a
 /// redraw. FrameHold keeps the bytes back until it is done.
 sync: bool = false,
+/// The kitty keyboard protocol's flags (core/kitty_keys.zig), for the main
+/// screen and the alternate one: each keeps its own, so an editor leaves
+/// the shell's alone. Off at the shell's prompt and `ESC c`.
+keys_main: kitty_keys.Stack = .{},
+keys_alt: kitty_keys.Stack = .{},
 /// The body's text and background colors (the theme's, set by the window
 /// as it draws): the answers to OSC 10 / 11 `?` (Emacs and vim ask, to
 /// pick colors for a dark or a light background).
@@ -601,6 +607,7 @@ fn escape(s: *Screen, b: u8) void {
             s.charsetsOff();
             s.insert_mode = false;
             s.sync = false;
+            s.keysOff();
             s.cur_link = 0;
             s.cursor_shape = .bar;
             s.clear();
@@ -635,6 +642,7 @@ fn oscEnd(s: *Screen) void {
             s.charsetsOff();
             s.insert_mode = false;
             s.sync = false;
+            s.keysOff();
             s.cur_link = 0;
             s.cursor_shape = .bar;
         },
@@ -658,6 +666,7 @@ fn oscEnd(s: *Screen) void {
             s.charsetsOff();
             s.insert_mode = false;
             s.sync = false;
+            s.keysOff();
             s.cur_link = 0;
             s.cursor_shape = .bar;
             s.at_prompt = true;
@@ -922,6 +931,30 @@ fn decGraphic(b: u8) u21 {
 
 pub const CursorShape = enum { bar, block, underline };
 
+/// The keyboard flags of the screen shown now.
+pub fn keyFlags(s: *const Screen) kitty_keys.Flags {
+    return if (s.alt != null) s.keys_alt.now else s.keys_main.now;
+}
+
+fn keysOff(s: *Screen) void {
+    s.keys_main = .{};
+    s.keys_alt = .{};
+}
+
+/// The kitty keyboard protocol: `ESC[?u` asks for the flags, `ESC[=f;mu`
+/// sets them, `ESC[>fu` pushes, `ESC[<nu` pops.
+fn keyMode(s: *Screen) void {
+    const st = if (s.alt != null) &s.keys_alt else &s.keys_main;
+    const n: ?u32 = if (s.nparams == 0) null else s.params[0];
+    switch (s.private) {
+        '?' => s.reply("\x1b[?{d}u", .{@as(u5, @bitCast(st.now))}),
+        '=' => st.set(.from(n orelse 0), s.param(1, 1)),
+        '>' => st.push(.from(n orelse 0)),
+        '<' => st.pop(n orelse 1),
+        else => {},
+    }
+}
+
 fn mouseOff(s: *Screen) void {
     s.mouse = .off;
     s.mouse_enc = .x10;
@@ -1010,7 +1043,7 @@ fn dispatchCsi(s: *Screen, final: u8) void {
         return;
     }
     if (final == 'n' or final == 'c') return s.query(final);
-    if (s.private != 0) return s.privateMode(final);
+    if (s.private != 0) return if (final == 'u') s.keyMode() else s.privateMode(final);
     if (s.csi_space) {
         if (final == 'q') s.cursor_shape = switch (s.param(0, 0)) {
             1, 2 => .block,
@@ -2860,4 +2893,36 @@ test "questions about modes (DECRQM), answered in order" {
     try t.expect(!s.sync);
     s.feed("\x1b[?2026h\x1bc");
     try t.expect(!s.sync);
+}
+
+test "kitty keyboard flags: one stack per screen, off at the prompt" {
+    const t = std.testing;
+    var s = Screen.init(t.allocator);
+    defer s.deinit();
+    s.resize(20, 4);
+    // How programs look for it: the answer comes before `ESC[c`'s.
+    s.feed("\x1b[?u\x1b[c");
+    try t.expectEqualStrings("\x1b[?0u\x1b[?62;22c", s.takeReplies());
+    s.feed("\x1b[>1u\x1b[=4;2u\x1b[?u");
+    try t.expectEqualStrings("\x1b[?5u", s.takeReplies());
+    // The alternate screen has its own.
+    s.feed("\x1b[?1049h\x1b[?u\x1b[>31u\x1b[?u");
+    try t.expectEqualStrings("\x1b[?0u\x1b[?31u", s.takeReplies());
+    s.feed("\x1b[?1049l");
+    try t.expectEqual(@as(u5, 5), @as(u5, @bitCast(s.keyFlags())));
+    s.feed("\x1b[<u");
+    try t.expect(!s.keyFlags().any());
+    // Huge numbers, no numbers, unknown modes.
+    s.feed("\x1b[>u\x1b[=u\x1b[=3;9u\x1b[<4294967295u\x1b[>4294967264u");
+    try t.expect(!s.keyFlags().any());
+    // A program killed with them on.
+    for ([_][]const u8{ "\x1b]133;D;0\x07", "\x1b]133;A\x07", "\x1bc" }) |end| {
+        s.feed("\x1b[>1u\x1b[?1049h\x1b[>9u");
+        s.feed(end);
+        try t.expect(!s.keys_main.now.any() and !s.keys_alt.now.any());
+        s.feed("\x1b[?1049l");
+    }
+    // `ESC[u` is still "back to the saved cursor".
+    s.feed("\x1b[2;3H\x1b[s\x1b[4;9H\x1b[u");
+    try t.expectEqual(@as(u16, 2), s.cur_col);
 }

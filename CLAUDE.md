@@ -1331,7 +1331,7 @@ decisions; items marked *open* are undecided.
   is typed into the prompt; hooks run directly: `/wait ms`, `/shot x.bmp`
   (screenshot; convert with `sips -s format png`), `/type text` (text + Enter
   through the real keyboard path), `/click x y` (real mouse event, window coords), `/dclick x y` (double click), `/down x y` / `/up x y` (left button), `/rclick x y` (right click), `/wheel x y dy` (the wheel, dy notches, > 0 up), `/move x y` (mouse move, no button: hover / tooltips), `/drag x1 y1 x2 y2` (press, move, release), `/text text` (typed, no Enter; each ASCII character's key down first, as a keyboard sends it, `scriptTyping`),
-  `/key ctrl+shift+left` (a key with modifiers: ctrl shift alt cmd + left right up down home end backspace delete enter escape tab c v x insert a n t f o r b period pageup pagedown f1 f2 f4 f5 f10 f12 space 1 2 3 4), `/resize w h`
+  `/key ctrl+shift+left` (a key with modifiers: ctrl shift alt cmd + left right up down home end backspace delete enter escape tab c v x insert a n t f o r b i period pageup pagedown f1 f2 f3 f4 f5 f10 f12 space kpenter lshift lctrl 1 2 3 4), `/hold ctrl+up` (the key as SDL's own events: pressed, repeated once, let go, with its text), `/resize w h`
   (gtty's OS window), `/menu run|settings|extensions|new-shell|new-window|sync-typing|about|help` (a menu pick; macOS
   menus can't be clicked from a script), `/target main|settings|sessions|extensions` (where
   the next /click /move /drag /text /key /type /shot go), `/mods
@@ -1690,9 +1690,33 @@ decisions; items marked *open* are undecided.
   The log gets the bytes at once (`Screen.fed` counts only what the
   screen got). **Mode questions** (DECRQM, `ESC[?<mode>$p` →
   `modeQuery`): 1 on / 2 off for every mode in `privateMode`, 0 for the
-  rest: a mode added there goes in both. Not yet tried with a real
-  program that uses it (Neovim, Zellij). Test: `test/sync-frames.gt`
-  (records every picture; `test/sync-frames.sh`).
+  rest: a mode added there goes in both. Tried with Neovim, not with
+  Zellij. Test: `test/sync-frames.gt` (records every picture;
+  `test/sync-frames.sh`).
+  **Kitty keyboard protocol** (2026-12-10;
+  https://sw.kovidgoyal.net/kitty/keyboard-protocol/, all five flags):
+  `src/core/kitty_keys.zig` (pure: `Flags`, `Stack`, `Key`, `encode`),
+  `src/ui/sdl_keys.zig` (an SDL key → `Key`: the layout's character, not
+  SDL's Latin one), `Screen.keys_main` / `keys_alt` (a stack per screen,
+  ≤ 16, `keyMode`, `keyFlags`; off at the A / D marks and `ESC c`,
+  `keysOff`). App: `kittyPress` (in `onKey`, after gtty's own keys:
+  before `editKey` for a program, after it at a shell's prompt), only
+  when `kittyOn`; else the old code (`oldKey`, `moveKeyBytes`) runs as
+  before. A key that types waits for its text event (`kitty_wait` →
+  `kittyText`; none by the end of the event batch: `flushKitty`; an input
+  method composing drops it). Releases: only for keys sent as sequences
+  (`kitty_held`, `kittyRelease`), to the window that got the press. So a
+  plain letter has no release without flag 8, as the spec says (kitty
+  itself sends one). With flag 8 but not 16, text without a key and ⌥'s å
+  go as plain text; with 16 as key 0. Only flags 4 / 16 on: the old
+  encoding. A non-Latin layout (Hebrew Ctrl+ן) without flag 4: the Latin
+  letter, as before the protocol (`sdl_keys.forProgram`; not in the spec,
+  else Neovim's shortcuts die). Sync typing: `typeKey` encodes for each window by its own
+  flags (`keyBytes`, not mirrored); pastes are copied as before.
+  `kitty_keys_test.txt` is what kitty itself sends, written by `kitty
+  +launch test/kitty-keys.py`. Tests: `test/keys-kitty.gt`,
+  `test/keys-kitty-sync.gt` (`keys-read.sh <flags>`); by hand `kitten
+  show-key -m kitty`.
 - `src/core/Tee.zig` — every job's full raw output in
   `$TMPDIR/gtty-<pid>/job-<serial>.log`; deleted with the window / on exit,
   stale folders swept at start. Copy-all rebuilds from it after rows drop.
@@ -1917,8 +1941,8 @@ checking its license first; record third-party components in
   several copies at once / big-file warning; remotes without ps / lsof /
   /proc. Not yet tried against a real server (only the stand-in ssh).
 - Find in output older than the memory window (only in the tee file).
-- From the list of other terminals' open issues (2026-12-10): the kitty
-  keyboard protocol, emoji clusters (mode 2027, only when a program asks),
+- From the list of other terminals' open issues (2026-12-10):
+  emoji clusters (mode 2027, only when a program asks),
   kitty images.
 - Running border lights ("snakes") for running jobs; maximized thin title bar.
 - More chips; folder chip: siblings, a remote folder; peek shrink
