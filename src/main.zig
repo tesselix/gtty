@@ -120,6 +120,8 @@ test {
     _ = @import("core/color.zig");
     _ = @import("core/Screen.zig");
     _ = @import("core/wcwidth.zig");
+    _ = @import("core/compose.zig");
+    _ = @import("core/web_link.zig");
     _ = @import("core/Tee.zig");
     _ = @import("ui/commands.zig");
     _ = @import("core/git.zig");

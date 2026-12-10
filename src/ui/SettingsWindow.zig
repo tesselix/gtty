@@ -39,6 +39,7 @@ pub const Change = union(enum) {
     color_folders,
     refresh_ls,
     option_as_meta,
+    program_copy,
     quit_on_last_shell,
     check_updates,
     /// An AI setting (read at each request).
@@ -72,6 +73,7 @@ const Ctl = union(enum) {
     color_folders,
     refresh_ls,
     option_as_meta,
+    program_copy,
     quit_on_last_shell,
     check_updates,
     ai_provider,
@@ -338,6 +340,10 @@ pub fn onClick(s: *SettingsWindow, x: f32, y: f32) void {
             s.cfg.refresh_ls = !s.cfg.refresh_ls;
             s.changed(.refresh_ls);
         },
+        .program_copy => {
+            s.cfg.program_copy = !s.cfg.program_copy;
+            s.changed(.program_copy);
+        },
         .option_as_meta => {
             s.cfg.option_as_meta = !s.cfg.option_as_meta;
             s.changed(.option_as_meta);
@@ -496,9 +502,10 @@ pub fn render(s: *SettingsWindow, theme: *const Theme) void {
             y = s.numRow(f, small, theme, y, row_h, label_x, ctl_x, Config.numIndex("font-size").?, "Text size", "pt");
             y = s.numRow(f, small, theme, y, row_h, label_x, ctl_x, Config.numIndex("scrollback").?, "Scrollback", "lines, new windows");
             y = s.checkRow(f, theme, y, row_h, label_x, ctl_x, "Colors in new windows", s.cfg.colors, .colors_default);
-            y = s.checkRow(f, theme, y, row_h, label_x, ctl_x, "File names: mark on hover, double-click opens", s.cfg.file_opener, .file_opener);
+            y = s.checkRow(f, theme, y, row_h, label_x, ctl_x, "File names and links: mark on hover, double-click opens", s.cfg.file_opener, .file_opener);
             y = s.checkRow(f, theme, y, row_h, label_x, ctl_x, "Folder names in blue (output without colors)", s.cfg.color_folders, .color_folders);
             y = s.checkRow(f, theme, y, row_h, label_x, ctl_x, "Run ls again after a file action in gtty", s.cfg.refresh_ls, .refresh_ls);
+            y = s.checkRow(f, theme, y, row_h, label_x, ctl_x, "Programs may copy to the clipboard (tmux, vim, over ssh)", s.cfg.program_copy, .program_copy);
             if (builtin.os.tag == .macos) y = s.checkRow(f, theme, y, row_h, label_x, ctl_x, "Option key as Meta (Esc + key)", s.cfg.option_as_meta, .option_as_meta);
             y = s.checkRow(f, theme, y, row_h, label_x, ctl_x, "Quit gtty when the last shell closes", s.cfg.quit_on_last_shell, .quit_on_last_shell);
             y = s.checkRow(f, theme, y, row_h, label_x, ctl_x, "Check for a newer gtty at start", s.cfg.check_updates, .check_updates);

@@ -465,7 +465,7 @@ pub fn draw(p: *Prompt, gfx: *Gfx, theme: *const Theme, f: *Gfx.Face, ui: f32, i
         gfx.clip(null);
     };
     if (info.cursor_visible) {
-        gfx.fill(.{ .x = cur_x, .y = cur_y, .w = @max(@round(f.cell_w * 0.12), 2), .h = f.cell_h }, theme.cursor);
+        gfx.caret(.{ .x = cur_x, .y = cur_y, .w = @max(@round(f.cell_w * 0.12), 2), .h = f.cell_h }, theme.cursor);
     }
 }
 

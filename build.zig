@@ -157,6 +157,8 @@ fn configure(b: *std.Build, mod: *std.Build.Module, target: std.Build.ResolvedTa
         mod.addCSourceFile(.{ .file = b.path("src/sys/gtty_fileclip.m"), .flags = &.{"-Wall"} });
         // Show in Finder (NSWorkspace), Get Info (Finder via osascript).
         mod.addCSourceFile(.{ .file = b.path("src/sys/gtty_finder.m"), .flags = &.{"-Wall"} });
+        // Emoji & Symbols… (the system's Character Viewer).
+        mod.addCSourceFile(.{ .file = b.path("src/sys/gtty_emoji.m"), .flags = &.{"-Wall"} });
         // The window under the mouse when a job window is dropped
         // (CGWindowList).
         mod.addCSourceFile(.{ .file = b.path("src/sys/gtty_winat.m"), .flags = &.{"-Wall"} });
@@ -172,6 +174,8 @@ fn configure(b: *std.Build, mod: *std.Build.Module, target: std.Build.ResolvedTa
         mod.addCSourceFile(.{ .file = b.path("src/sys/gtty_fileclip.c"), .flags = &.{ "-std=gnu11", "-Wall" } });
         // Show in Files / Properties (FileManager1 over D-Bus, gdbus).
         mod.addCSourceFile(.{ .file = b.path("src/sys/gtty_finder.c"), .flags = &.{ "-std=gnu11", "-Wall" } });
+        // Emoji… (the desktop's picker, whichever is installed).
+        mod.addCSourceFile(.{ .file = b.path("src/sys/gtty_emoji.c"), .flags = &.{ "-std=gnu11", "-Wall" } });
         // The window under the mouse when a job window is dropped (X11,
         // libX11 via dlopen).
         mod.addCSourceFile(.{ .file = b.path("src/sys/gtty_winat.c"), .flags = &.{ "-std=gnu11", "-Wall" } });

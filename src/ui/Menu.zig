@@ -84,6 +84,10 @@ pub const Purpose = union(enum) {
     /// file actions (`codes[i]`: App's `file_*` codes; the files are
     /// App's `menu_files`).
     files: ids.Id,
+    /// The right-click menu on a web link (window id): `codes[i]` =
+    /// `edit_output`, `edit_input`, `link_open`, `link_copy` (the address
+    /// is App's `menu_link`).
+    link: ids.Id,
     /// The right-click menu on a folder chip or its peek (window id):
     /// `codes[i]` = `chip_copy_name`, `chip_copy_path`, `chip_open`.
     folder_chip: ids.Id,
@@ -122,6 +126,14 @@ pub const edit_folder_info = 7;
 /// Env & Aliases… (a window whose program is zsh or bash): where its
 /// environment variables and aliases were defined (EnvView.zig).
 pub const edit_env = 8;
+/// Open Output in Editor (job windows only): what the title-bar copy takes,
+/// as a file in the user's editor, in a window of its own.
+pub const edit_output_open = 9;
+/// A web link's menu: Open Link / Copy Link.
+pub const link_open = 10;
+pub const link_copy = 11;
+/// Emoji & Symbols…: the system's emoji picker (gtty_emoji.h).
+pub const edit_emoji = 12;
 
 /// The file manager's rows (macOS Finder; Linux the desktop's).
 const mac = builtin.os.tag == .macos;
@@ -153,6 +165,11 @@ pub const paste_path = 1;
 pub const paste_file = 2;
 /// After `cd ` / `pushd ` in the target shell: the files' folder as text.
 pub const paste_folder = 3;
+
+/// The emoji picker's key: macOS' own (Edit ▸ Emoji & Symbols); elsewhere
+/// GTK's (no byte exists for Ctrl+. in a terminal: no program loses a key).
+pub const emoji_label = if (mac) "Emoji & Symbols…" else "Emoji…";
+pub const emoji_key = if (mac) "⌃⌘Space" else "Ctrl+.";
 
 pub const edit_keys: [2][]const u8 = if (builtin.os.tag == .macos)
     .{ "⌘C", "⌘V" }
@@ -186,11 +203,12 @@ codes: [max_rows]i32 = undefined,
 /// row (job windows), enabled when the window has a folder history.
 /// `folder`: after a separator, Open Folder in Finder and Get Folder Info
 /// (job windows; each enabled or dimmed). Each row's `codes[i]` says which
-/// it is (`edit_copy`, …). Paste pastes what was copied last: text, or
+/// it is (`edit_copy`, …). `emoji`: the emoji row is enabled (the target
+/// takes text, there is a picker). Paste pastes what was copied last: text, or
 /// files on gtty's file clipboard (App decides).
 pub const FolderRows = struct { open: bool, info: bool };
 
-pub fn edit(target: Target, at: [2]f32, copy_ok: bool, output: ?[]const u8, input: bool, paste_ok: bool, history_ok: bool, folders: ?bool, folder: ?FolderRows, env: ?bool) Menu {
+pub fn edit(target: Target, at: [2]f32, copy_ok: bool, output: ?[]const u8, input: bool, paste_ok: bool, history_ok: bool, folders: ?bool, folder: ?FolderRows, env: ?bool, emoji: bool) Menu {
     var m: Menu = .{ .purpose = .{ .edit = target }, .at = at };
     // The window's output / input copies: always the first group, next
     // to the pointer, then a line (the user's rule, 2026-11-12; the file
@@ -200,6 +218,7 @@ pub fn edit(target: Target, at: [2]f32, copy_ok: bool, output: ?[]const u8, inpu
     if (output != null or input) m.addCode(separator, -1);
     m.addCode(.{ .label = "Copy", .key = edit_keys[0], .enabled = copy_ok }, edit_copy);
     m.addCode(.{ .label = "Paste", .key = edit_keys[1], .enabled = paste_ok, .sub = true, .sub_on = history_ok }, edit_paste);
+    m.addCode(.{ .label = emoji_label, .key = emoji_key, .enabled = emoji }, edit_emoji);
     if (folders) |on| m.addCode(.{ .label = "History", .enabled = on, .sub = true, .sub_on = on }, edit_folders);
     if (folder) |f| {
         m.addCode(separator, -1);
@@ -207,6 +226,7 @@ pub fn edit(target: Target, at: [2]f32, copy_ok: bool, output: ?[]const u8, inpu
         m.addCode(.{ .label = window_info_label, .enabled = f.info }, edit_folder_info);
         m.addCode(separator, -1);
     }
+    if (output != null) m.addCode(.{ .label = "Open Output in Editor" }, edit_output_open);
     if (env) |on| m.addCode(.{ .label = env_label, .enabled = on }, edit_env);
     m.addCode(.{ .label = "New Shell", .key = new_shell_key }, edit_new_shell);
     return m;
@@ -499,7 +519,7 @@ test "layout keeps the menu on screen" {
     var f: Gfx.Face = undefined;
     f.cell_w = 8;
     f.cell_h = 16;
-    var m = Menu.edit(.prompt, .{ 790, 590 }, false, null, false, true, true, null, null, null);
+    var m = Menu.edit(.prompt, .{ 790, 590 }, false, null, false, true, true, null, null, null, true);
     const screen: Rect = .{ .x = 0, .y = 0, .w = 800, .h = 600 };
     m.layout(&f, 1, screen);
     try std.testing.expect(m.r.x + m.r.w <= 800 and m.r.y + m.r.h <= 600);
@@ -527,7 +547,7 @@ test "Paste's ▸ box opens the submenu, the rest of the row pastes" {
     var f: Gfx.Face = undefined;
     f.cell_w = 8;
     f.cell_h = 16;
-    var m = Menu.edit(.prompt, .{ 10, 10 }, true, null, false, true, true, null, null, null);
+    var m = Menu.edit(.prompt, .{ 10, 10 }, true, null, false, true, true, null, null, null, true);
     m.layout(&f, 1, .{ .x = 0, .y = 0, .w = 800, .h = 600 });
     const a = m.arrow_r[edit_paste];
     try std.testing.expectEqual(@as(usize, edit_paste), m.arrowAt(a.x + 1, a.y + 1).?);
@@ -539,15 +559,17 @@ test "Paste's ▸ box opens the submenu, the rest of the row pastes" {
 }
 
 test "the right-click menu of a job window: Copy last output first, then a line" {
-    const m = Menu.edit(.{ .job = 7 }, .{ 10, 10 }, false, "Copy last output", false, true, false, false, null, null);
-    try std.testing.expectEqual(@as(usize, 6), m.n);
+    const m = Menu.edit(.{ .job = 7 }, .{ 10, 10 }, false, "Copy last output", false, true, false, false, null, null, true);
+    try std.testing.expectEqual(@as(usize, 8), m.n);
     try std.testing.expectEqualStrings("Copy last output", m.rows[0].label);
     try std.testing.expectEqual(@as(i32, edit_output), m.codes[0]);
     try std.testing.expect(m.rows[1].sep);
     try std.testing.expectEqual(@as(i32, edit_copy), m.codes[2]);
     try std.testing.expectEqual(@as(i32, edit_paste), m.codes[3]);
-    try std.testing.expectEqual(@as(i32, edit_folders), m.codes[4]);
-    try std.testing.expectEqual(@as(i32, edit_new_shell), m.codes[5]);
+    try std.testing.expectEqual(@as(i32, edit_emoji), m.codes[4]);
+    try std.testing.expectEqual(@as(i32, edit_folders), m.codes[5]);
+    try std.testing.expectEqual(@as(i32, edit_output_open), m.codes[6]);
+    try std.testing.expectEqual(@as(i32, edit_new_shell), m.codes[7]);
 }
 
 test "separators take no clicks; a whole-row submenu takes its ▸" {
@@ -580,8 +602,8 @@ test "separators take no clicks; a whole-row submenu takes its ▸" {
 }
 
 test "Copy last input sits under Copy last output, at the top, only when asked for" {
-    const m = Menu.edit(.{ .job = 7 }, .{ 10, 10 }, false, "Copy last output", true, true, false, false, null, null);
-    try std.testing.expectEqual(@as(usize, 7), m.n);
+    const m = Menu.edit(.{ .job = 7 }, .{ 10, 10 }, false, "Copy last output", true, true, false, false, null, null, true);
+    try std.testing.expectEqual(@as(usize, 9), m.n);
     try std.testing.expectEqual(@as(i32, edit_output), m.codes[0]);
     try std.testing.expectEqualStrings("Copy last input", m.rows[1].label);
     try std.testing.expectEqual(@as(i32, edit_input), m.codes[1]);
@@ -590,24 +612,25 @@ test "Copy last input sits under Copy last output, at the top, only when asked f
 }
 
 test "a job window's folder rows: between separators, before New Shell" {
-    const m = Menu.edit(.{ .job = 7 }, .{ 10, 10 }, false, "Copy last output", false, true, false, false, .{ .open = true, .info = false }, null);
-    try std.testing.expectEqual(@as(usize, 10), m.n);
+    const m = Menu.edit(.{ .job = 7 }, .{ 10, 10 }, false, "Copy last output", false, true, false, false, .{ .open = true, .info = false }, null, true);
+    try std.testing.expectEqual(@as(usize, 12), m.n);
     try std.testing.expectEqual(@as(i32, edit_output), m.codes[0]);
     try std.testing.expect(m.rows[1].sep);
-    try std.testing.expect(m.rows[5].sep);
-    try std.testing.expectEqual(@as(i32, edit_folder_open), m.codes[6]);
-    try std.testing.expect(m.rows[6].enabled);
-    try std.testing.expectEqual(@as(i32, edit_folder_info), m.codes[7]);
-    try std.testing.expect(!m.rows[7].enabled);
-    try std.testing.expect(m.rows[8].sep);
-    try std.testing.expectEqual(@as(i32, edit_new_shell), m.codes[9]);
+    try std.testing.expect(m.rows[6].sep);
+    try std.testing.expectEqual(@as(i32, edit_folder_open), m.codes[7]);
+    try std.testing.expect(m.rows[7].enabled);
+    try std.testing.expectEqual(@as(i32, edit_folder_info), m.codes[8]);
+    try std.testing.expect(!m.rows[8].enabled);
+    try std.testing.expect(m.rows[9].sep);
+    try std.testing.expectEqual(@as(i32, edit_output_open), m.codes[10]);
+    try std.testing.expectEqual(@as(i32, edit_new_shell), m.codes[11]);
 }
 
 test "Env & Aliases sits right above New Shell" {
-    const m = Menu.edit(.{ .job = 7 }, .{ 10, 10 }, false, "Copy last output", false, true, false, false, .{ .open = true, .info = true }, false);
-    try std.testing.expectEqual(@as(usize, 11), m.n);
-    try std.testing.expectEqual(@as(i32, edit_env), m.codes[9]);
-    try std.testing.expectEqualStrings(env_label, m.rows[9].label);
-    try std.testing.expect(!m.rows[9].enabled);
-    try std.testing.expectEqual(@as(i32, edit_new_shell), m.codes[10]);
+    const m = Menu.edit(.{ .job = 7 }, .{ 10, 10 }, false, "Copy last output", false, true, false, false, .{ .open = true, .info = true }, false, true);
+    try std.testing.expectEqual(@as(usize, 13), m.n);
+    try std.testing.expectEqual(@as(i32, edit_env), m.codes[11]);
+    try std.testing.expectEqualStrings(env_label, m.rows[11].label);
+    try std.testing.expect(!m.rows[11].enabled);
+    try std.testing.expectEqual(@as(i32, edit_new_shell), m.codes[12]);
 }

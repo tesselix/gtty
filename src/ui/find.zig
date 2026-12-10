@@ -4,7 +4,8 @@
 //! Find in a job window (⌘F): which cells of a screen row are part of a
 //! match of the text typed in the find box. Any case; a match may run over
 //! rows that wrapped at the edge. Only from `min_len` characters on (one
-//! letter would light up half the screen).
+//! letter would light up half the screen). `scan` goes over all the text in
+//! memory: how many matches, and the ones next to the current one.
 
 const std = @import("std");
 const Screen = @import("../core/Screen.zig");
@@ -89,6 +90,108 @@ fn startsAt(chars: []const u21, i: usize, query: []const u21) bool {
     if (i + query.len > chars.len) return false;
     for (query, 0..) |q, k| if (fold(chars[i + k]) != fold(q)) return false;
     return true;
+}
+
+/// What `scan` found around a place in the text.
+pub const Scan = struct {
+    /// Matches in all the text in memory.
+    total: usize = 0,
+    /// Matches that start before the place.
+    before: usize = 0,
+    /// One starts right at it.
+    here: bool = false,
+    first: ?Screen.TextPos = null,
+    last: ?Screen.TextPos = null,
+    /// The nearest ones above and below it (not the one at it).
+    prev: ?Screen.TextPos = null,
+    next: ?Screen.TextPos = null,
+};
+
+/// Every match of `query` in the window's text, seen from `at` (null: from
+/// the end). One pass; nothing is copied.
+pub fn scan(s: *const Screen, query: []const u21, at: ?Screen.TextPos) Scan {
+    var out: Scan = .{};
+    if (query.len < min_len) return out;
+    const q0 = fold(query[0]);
+    var line = s.line_base;
+    var off: u32 = 0;
+    // A line whose start was dropped has no position: skipped.
+    var partial = s.head_partial;
+    for (s.lines.items, 0..) |l, row| {
+        if (!partial) for (l.items, 0..) |cell, col| {
+            if (cell.cp == 0 or fold(cell.cp) != q0) continue;
+            if (matchEnd(s, row, col, query) == null) continue;
+            const pos: Screen.TextPos = .{ .line = line, .col = off + @as(u32, @intCast(col)) };
+            out.total += 1;
+            if (out.first == null) out.first = pos;
+            out.last = pos;
+            const a = at orelse {
+                out.before += 1;
+                out.prev = pos;
+                continue;
+            };
+            if (pos.before(a)) {
+                out.before += 1;
+                out.prev = pos;
+            } else if (std.meta.eql(pos, a)) {
+                out.here = true;
+            } else if (out.next == null) out.next = pos;
+        };
+        if (s.isWrapped(row)) {
+            off += @intCast(l.items.len);
+        } else {
+            off = 0;
+            line += 1;
+            partial = false;
+        }
+    }
+    return out;
+}
+
+/// The end (row, column after the last cell) of the match of `query` that
+/// starts at cell (row, col), over wrapped rows; null: none starts there.
+pub fn matchEnd(s: *const Screen, row_in: usize, col_in: usize, query: []const u21) ?Screen.Pos {
+    var row = row_in;
+    var col = col_in;
+    var end: Screen.Pos = .{ .row = row, .col = @intCast(col) };
+    for (query) |q| {
+        const cell = while (true) {
+            const cells = s.lines.items[row].items;
+            if (col < cells.len) {
+                if (cells[col].cp != 0) break cells[col];
+                col += 1; // a spacer or a pad
+            } else {
+                if (!s.isWrapped(row) or row + 1 >= s.lines.items.len) return null;
+                row += 1;
+                col = 0;
+            }
+        };
+        if (fold(cell.cp) != fold(q)) return null;
+        col += if (cell.attrs.wide) 2 else 1;
+        end = .{ .row = row, .col = @intCast(col) };
+    }
+    return end;
+}
+
+test "scan: all the text, the matches around a place" {
+    const t = std.testing;
+    var s = Screen.init(t.allocator);
+    defer s.deinit();
+    s.resize(4, 2); // "xxab" "ABy" wraps; matches over the edge too
+    s.feed("ab\r\nxxaABy\r\nno\r\nAb");
+    const q = [_]u21{ 'a', 'b' };
+    const end = scan(&s, &q, null);
+    try t.expectEqual(@as(usize, 3), end.total);
+    try t.expectEqual(Screen.TextPos{ .line = 3, .col = 0 }, end.prev.?);
+    try t.expectEqual(Screen.TextPos{ .line = 0, .col = 0 }, end.first.?);
+    const mid = scan(&s, &q, .{ .line = 1, .col = 3 });
+    try t.expect(mid.here);
+    try t.expectEqual(@as(usize, 1), mid.before);
+    try t.expectEqual(Screen.TextPos{ .line = 0, .col = 0 }, mid.prev.?);
+    try t.expectEqual(Screen.TextPos{ .line = 3, .col = 0 }, mid.next.?);
+    // It runs over the wrap: from row 1's last cell to row 2's first.
+    try t.expectEqual(Screen.Pos{ .row = 2, .col = 1 }, matchEnd(&s, 1, 3, &q).?);
+    try t.expectEqual(@as(usize, 0), scan(&s, q[0..1], null).total);
 }
 
 test "find marks every match, any case" {

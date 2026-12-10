@@ -40,6 +40,7 @@ const git = @import("../core/git.zig");
 const remote = @import("../core/remote.zig");
 const RemoteLink = @import("../core/RemoteLink.zig");
 const FileOpener = @import("FileOpener.zig");
+const web_link = @import("../core/web_link.zig");
 const FileFx = @import("FileFx.zig");
 const sdk = @import("gtty");
 const Dialog = @import("Dialog.zig");
@@ -108,6 +109,11 @@ pub const Spec = struct {
     env: []const [:0]const u8 = &.{},
     /// Show the output from its top once the job has ended (`help`).
     show_top: bool = false,
+    /// Close the window when the job ends well and left nothing to read: it
+    /// printed nothing, or was a full-screen program (an editor).
+    close_done: bool = false,
+    /// The window it was opened from: gets the keyboard back then.
+    from: ?ids.Id = null,
 };
 
 /// Scale shared by all windows: base font size in pixels and the UI scale
@@ -126,6 +132,10 @@ kind: Kind,
 /// Scroll to the top once the job ended and all its output is read
 /// (App, after `pump`; then false).
 show_top: bool = false,
+/// `Spec.close_done` (App closes it).
+close_done: bool = false,
+/// `Spec.from`.
+from: ?ids.Id = null,
 title: []u8,
 proc: Process,
 out: Screen,
@@ -227,6 +237,16 @@ opener: FileOpener = .{},
 /// matches on screen are highlighted (`find.min_len` characters on).
 /// Null: closed. App says when the box has the keyboard (`find_keys`).
 find_text: ?LineEdit = null,
+/// The web link under the mouse (`webHover`), outlined like a file name.
+web: ?Web = null,
+/// The match Enter / ⇧Enter went to (its start); null: none yet.
+find_at: ?Screen.TextPos = null,
+/// What the last search of the whole text found (`findRefresh`), for which
+/// text typed and which text version, and when.
+find_scan: find.Scan = .{},
+find_scan_query: u64 = 0,
+find_scan_version: u64 = 0,
+find_scan_ms: u64 = 0,
 /// The title-bar copy just took rows [first, end): a white flash over
 /// them, then a "Copied" bubble in their middle (`drawCopyFlash`).
 copy_flash: ?struct { first: usize, end: usize, ms: u64 } = null,
@@ -420,6 +440,8 @@ pub fn create(gpa: std.mem.Allocator, gfx: *Gfx, uid: ids.Id, serial: u32, spec:
         .serial = serial,
         .kind = spec.kind,
         .show_top = spec.show_top,
+        .close_done = spec.close_done,
+        .from = spec.from,
         .title = try gpa.dupe(u8, spec.title),
         .proc = .{},
         .out = Screen.init(gpa),
@@ -604,6 +626,7 @@ pub fn adopt(gpa: std.mem.Allocator, gfx: *Gfx, uid: ids.Id, serial: u32, m: Han
             w.out.fed = from + skip;
             w.out.feed(bytes[skip..]);
             _ = w.out.takeReplies(); // answered back then
+            if (w.out.takeClip()) |t| gpa.free(t); // and copied
         }
     }
     // What the replay set off has happened already (cd's, listings).
@@ -2063,8 +2086,15 @@ pub fn openFind(w: *JobWindow, gfx: *Gfx) void {
 pub fn closeFind(w: *JobWindow, gfx: *Gfx) void {
     if (w.find_text == null) return;
     w.find_text = null;
+    w.find_at = null;
     w.find_keys = false;
     w.setRect(gfx, w.rect);
+}
+
+/// The cells [start, end) of the match Enter went to.
+fn findAt(w: *const JobWindow) ?[2]Screen.Pos {
+    const p = w.out.physPos(w.find_at orelse return null) orelse return null;
+    return .{ p, find.matchEnd(&w.out, p.row, p.col, w.findQuery()) orelse return null };
 }
 
 /// The find box's text (empty while closed).
@@ -2072,16 +2102,67 @@ pub fn findQuery(w: *const JobWindow) []const u21 {
     return if (w.find_text) |*e| e.chars() else &.{};
 }
 
-/// Matches on screen (those that start on a row in view).
-fn findCount(w: *const JobWindow) usize {
+/// Output that keeps coming is searched again this often at most.
+const find_every_ms = 250;
+
+/// Search the whole text again when the text typed in the box changed (the
+/// place Enter went to is forgotten) or there is new output. Each frame
+/// while find is open; true: redraw.
+pub fn findRefresh(w: *JobWindow) bool {
+    if (w.find_text == null) return false;
     const q = w.findQuery();
-    if (q.len < find.min_len) return 0;
-    var hits: [find_cols_max]bool = undefined;
+    const key = std.hash.Wyhash.hash(1, std.mem.sliceAsBytes(q));
+    const now = c.SDL_GetTicks();
+    if (key != w.find_scan_query) {
+        w.find_at = null;
+    } else if (w.find_scan_version == w.textVersion() or now -| w.find_scan_ms < find_every_ms) return false;
+    w.findScan(key);
+    return true;
+}
+
+fn findScan(w: *JobWindow, key: u64) void {
+    w.find_scan = find.scan(&w.out, w.findQuery(), w.find_at);
+    w.find_scan_query = key;
+    w.find_scan_version = w.textVersion();
+    w.find_scan_ms = c.SDL_GetTicks();
+}
+
+/// Enter (`older`) / ⇧Enter in the find box: on to the match above / below
+/// the current one, over all the text in memory, around at the ends; the
+/// view goes there. The first time: from the bottom of the view up, or
+/// from its top down. False: no match.
+pub fn findStep(w: *JobWindow, older: bool) bool {
+    const from = w.find_at;
+    if (from == null) {
+        // The end of the last row in view, or the start of the first.
+        const top = w.viewTop();
+        const rows = w.out.lines.items.len;
+        const row = if (older) @min(top + w.out.rows, rows) else @min(top, rows);
+        w.find_at = w.out.textPos(row, 0);
+    }
+    w.findScan(w.find_scan_query);
+    const sc = &w.find_scan;
+    const to = if (from == null and !older and sc.here) w.find_at else if (older) sc.prev orelse sc.last else sc.next orelse sc.first;
+    w.find_at = to;
+    const p = to orelse return false;
+    w.findScan(std.hash.Wyhash.hash(1, std.mem.sliceAsBytes(w.findQuery())));
+    // In view already: the view stays; else the match comes to its middle.
+    const at = w.out.physPos(p) orelse return false;
     const top = w.viewTop();
-    var n: usize = 0;
-    var row = top;
-    while (row < top + w.out.rows and row < w.out.lines.items.len) : (row += 1) n += find.rowHits(&w.out, row, q, &hits);
-    return n;
+    if (at.row < top or at.row >= top + w.out.rows) {
+        const bottom = at.row + w.out.rows / 2 + 1;
+        w.out.scrollTo(w.out.viewEnd() -| bottom);
+        w.find_scan_version = w.textVersion(); // scrolling isn't new text
+    }
+    return true;
+}
+
+/// "3/17" at a match (counted from the top), else how many there are.
+fn findCount(w: *const JobWindow, buf: []u8) []const u8 {
+    if (w.findQuery().len < find.min_len) return "";
+    const sc = &w.find_scan;
+    if (w.find_at != null and sc.here) return std.fmt.bufPrint(buf, "{d}/{d}", .{ sc.before + 1, sc.total }) catch "";
+    return std.fmt.bufPrint(buf, "{d}", .{sc.total}) catch "";
 }
 
 /// A key for the find box (it has the keyboard): editing keys change its
@@ -2144,7 +2225,7 @@ pub fn findDrag(w: *JobWindow, x: f32) void {
 
 /// The find box: a dark field in the title bar, its text (or a dim
 /// "find" while empty) with the cursor while it has the keyboard, the
-/// number of matches on screen, and its ×.
+/// number of matches (and which one is the current one), and its ×.
 fn drawFind(w: *JobWindow, gfx: *Gfx, theme: *const Theme, f: *Gfx.Face) void {
     const ui = w.scale.ui;
     const r = w.find_r;
@@ -2154,10 +2235,10 @@ fn drawFind(w: *JobWindow, gfx: *Gfx, theme: *const Theme, f: *Gfx.Face) void {
     const pad = @round(5 * ui);
     const ty = r.y + @round((r.h - f.cell_h) / 2);
 
-    // The number of matches, right of the text (red 0: none on screen).
-    var nbuf: [16]u8 = undefined;
+    // The number of matches, right of the text (red 0: none).
+    var nbuf: [48]u8 = undefined;
     const q = e.chars();
-    const count = if (q.len >= find.min_len) std.fmt.bufPrint(&nbuf, "{d}", .{w.findCount()}) catch "" else "";
+    const count = w.findCount(&nbuf);
     const count_w = Gfx.textWidth(f, count);
     const count_x = w.find_close_r.x - @round(4 * ui) - count_w;
     if (count.len > 0) _ = gfx.text(f, count_x, ty, count, if (std.mem.eql(u8, count, "0")) theme.stderr_accent else theme.dim);
@@ -2180,7 +2261,7 @@ fn drawFind(w: *JobWindow, gfx: *Gfx, theme: *const Theme, f: *Gfx.Face) void {
     }
     if (w.find_keys) {
         const cx = tx + @as(f32, @floatFromInt(e.cursor - first)) * f.cell_w;
-        gfx.fill(.{ .x = cx, .y = ty, .w = @max(@round(1.5 * ui), 1), .h = f.cell_h }, theme.cursor);
+        gfx.caret(.{ .x = cx, .y = ty, .w = @max(@round(1.5 * ui), 1), .h = f.cell_h }, theme.cursor);
     }
 
     // The ×: closes find.
@@ -2469,7 +2550,58 @@ pub fn textChanged(w: *JobWindow) bool {
     if (w.textVersion() == w.seen_version) return false;
     w.seen_version = w.textVersion();
     _ = w.opener.textChanged();
+    w.web = null;
     return true;
+}
+
+/// A web link in the text: where, and its address (the text itself, or
+/// the one the program gave it, OSC 8).
+pub const Web = struct {
+    range: Screen.TextRange,
+    buf: [web_link.max]u8 = undefined,
+    len: usize,
+
+    pub fn url(l: *const Web) []const u8 {
+        return l.buf[0..l.len];
+    }
+};
+
+/// The mouse over the window's text at (x, y): is it on a web link? Then
+/// it is outlined (`web`). True: it is.
+pub fn webHover(w: *JobWindow, x: f32, y: f32) bool {
+    // Selecting text, or on a file name's icon (drawn over the text).
+    if (w.drag != .none or FileOpener.drop_mode or w.fileIconAt(x, y)) {
+        w.web = null;
+        return false;
+    }
+    const p = w.textPosAt(x, y) orelse {
+        w.web = null;
+        return false;
+    };
+    if (w.web) |*l| if (l.range.contains(p)) return true;
+    w.web = null;
+    if (w.out.linkAt(p.line, p.col)) |l| {
+        w.web = .{ .range = .{ .start = .{ .line = p.line, .col = l.start }, .end = .{ .line = p.line, .col = l.end } }, .len = l.url.len };
+        @memcpy(w.web.?.buf[0..l.url.len], l.url);
+        return true;
+    }
+    var lbuf: [4096]u21 = undefined;
+    const line = w.lineChars(p.line, &lbuf) orelse return false;
+    const at = web_link.around(line, p.col) orelse return false;
+    w.web = .{ .range = .{ .start = .{ .line = p.line, .col = @intCast(at[0]) }, .end = .{ .line = p.line, .col = @intCast(at[1]) } }, .len = 0 };
+    const l = &w.web.?;
+    l.len = (web_link.write(line[at[0]..at[1]], &l.buf) orelse {
+        w.web = null;
+        return false;
+    }).len;
+    return true;
+}
+
+/// The outlined web link at (x, y), if any.
+pub fn webAt(w: *JobWindow, x: f32, y: f32) ?*const Web {
+    const l = if (w.web) |*l| l else return null;
+    const p = w.textPosAt(x, y) orelse return null;
+    return if (l.range.contains(p)) l else null;
 }
 
 /// The mouse over the window's text at (x, y): the file opener looks for
@@ -2686,12 +2818,16 @@ fn drawFileFx(w: *const JobWindow, gfx: *Gfx, theme: *const Theme, area: Rect) v
 /// The file opener's outline: dashed boxes around the name (solid while
 /// the button is held on it, ready to drag).
 fn drawFileMark(w: *const JobWindow, gfx: *Gfx, theme: *const Theme) void {
-    const m = if (w.opener.mark) |*m| m else return;
     if (w.anim_from != null) return;
     var rects: [8]Rect = undefined;
     const ui = w.scale.ui;
     gfx.clip(w.out_r);
     defer gfx.clip(null);
+    if (w.web) |*l| for (w.rangeRects(l.range, &rects)) |r| {
+        const o = @round(1 * ui);
+        gfx.dashedOutline(.{ .x = r.x - o, .y = r.y, .w = r.w + 2 * o, .h = r.h }, theme.focus, @max(@round(ui), 1), @round(3 * ui));
+    };
+    const m = if (w.opener.mark) |*m| m else return;
     for (w.rangeRects(m.range, &rects)) |r| {
         const o = @round(1 * ui);
         const box: Rect = .{ .x = r.x - o, .y = r.y, .w = r.w + 2 * o, .h = r.h };
@@ -2994,6 +3130,17 @@ pub fn insertName(w: *JobWindow, m: *const FileOpener.Mark) bool {
     // After `cd ` / `pushd `: a file's path as its folder's.
     var dbuf: [4200]u8 = undefined;
     if (!m.folder) if (w.folderArg(name, &dbuf)) |dir| return w.clickInsert(dir);
+    return w.insertQuoted(name);
+}
+
+/// The web link `l` (earlier output) into the typed line, as `insertName`.
+pub fn insertLink(w: *JobWindow, l: *const Web) bool {
+    if (!w.typingCommand()) return false;
+    const b = w.out.physPos(l.range.end) orelse return false;
+    return w.beforeInput(b) and w.insertQuoted(l.url());
+}
+
+fn insertQuoted(w: *JobWindow, name: []const u8) bool {
     var buf: [8400]u8 = undefined;
     var out: std.Io.Writer = .fixed(&buf);
     const plain = for (name) |ch| {
@@ -3098,7 +3245,7 @@ pub fn draw(w: *JobWindow, gfx: *Gfx, theme: *const Theme) void {
         const top = w.title_r.y + w.title_r.h;
         w.drawFileFx(gfx, theme, .{ .x = g.x, .y = top, .w = g.w, .h = @max(g.y + g.h - top, 1) });
     } else {
-        drawPane(gfx, theme, f, &w.out, w.out_r, theme.bg, w.colors, w.showCursor(), true, w.scroll_ms != 0, w.findQuery());
+        drawPane(gfx, theme, f, &w.out, w.out_r, theme.bg, w.colors, w.showCursor(), true, w.scroll_ms != 0, w.findQuery(), w.findAt());
         w.drawMarks(gfx, theme);
         w.drawScroller(gfx, theme);
         w.drawFooter(gfx, theme);
@@ -3287,7 +3434,7 @@ fn drawScaledContent(w: *JobWindow, gfx: *Gfx, theme: *const Theme, f: *Gfx.Face
     const prev = c.SDL_GetRenderTarget(gfx.renderer);
     _ = c.SDL_SetRenderTarget(gfx.renderer, tex);
     gfx.fill(.{ .x = 0, .y = 0, .w = w.out_r.w, .h = w.out_r.h }, theme.bg);
-    drawPane(gfx, theme, f, &w.out, .{ .x = 0, .y = 0, .w = w.out_r.w, .h = w.out_r.h }, theme.bg, w.colors, false, false, false, &.{});
+    drawPane(gfx, theme, f, &w.out, .{ .x = 0, .y = 0, .w = w.out_r.w, .h = w.out_r.h }, theme.bg, w.colors, false, false, false, &.{}, null);
     _ = c.SDL_SetRenderTarget(gfx.renderer, prev);
 
     const pad = @round(3 * w.scale.ui);
@@ -3629,7 +3776,7 @@ const find_cols_max = 1024;
 
 /// `query`: the find box's text; the cells of its matches get the find
 /// highlight (from `find.min_len` characters on).
-fn drawPane(gfx: *Gfx, theme: *const Theme, f: *Gfx.Face, s: *Screen, r: Rect, pane_bg: Rgb, colors: bool, cursor: bool, show_sel: bool, scroll_label: bool, query: []const u21) void {
+fn drawPane(gfx: *Gfx, theme: *const Theme, f: *Gfx.Face, s: *Screen, r: Rect, pane_bg: Rgb, colors: bool, cursor: bool, show_sel: bool, scroll_label: bool, query: []const u21, query_at: ?[2]Screen.Pos) void {
     if (r.w <= 0 or r.h <= 0) return;
     gfx.clip(r);
     defer gfx.clip(null);
@@ -3664,14 +3811,15 @@ fn drawPane(gfx: *Gfx, theme: *const Theme, f: *Gfx.Face, s: *Screen, r: Rect, p
             const selected = if (sel) |sc| col >= sc[0] and col < sc[1] else false;
             if (found and col < hits.len and hits[col] and !selected) {
                 // A find match: dark text on the find color.
-                bg = theme.find;
+                const p: Screen.Pos = .{ .row = row, .col = @intCast(col) };
+                bg = if (query_at) |q| (if (!p.before(q[0]) and p.before(q[1])) theme.find_at else theme.find) else theme.find;
                 fg = theme.bg;
             }
             if (selected) bg = theme.selection else if (!bg.eql(pane_bg)) gfx.fill(.{ .x = x, .y = y, .w = f.cell_w + 0.5, .h = f.cell_h }, bg);
             if (cell.attrs.dim) fg = fg.mix(bg, 0.4);
             fg = theme.readable(fg, bg);
             const cells: u2 = if (cell.attrs.wide) 2 else 1;
-            gfx.glyphCellsStyled(f, x, y, cell.cp, cell.extra, cells, fg, Gfx.style(cell.attrs.bold, cell.attrs.italic));
+            gfx.glyphCellsStyled(f, x, y, cell.cp, s.marksOf(&cell.extra), cells, fg, Gfx.style(cell.attrs.bold, cell.attrs.italic));
             if (cell.attrs.underline) gfx.fill(.{ .x = x, .y = y + f.cell_h - 2, .w = f.cell_w * @as(f32, @floatFromInt(cells)), .h = 1 }, fg);
         }
     }
@@ -3680,10 +3828,10 @@ fn drawPane(gfx: *Gfx, theme: *const Theme, f: *Gfx.Face, s: *Screen, r: Rect, p
         const cy = r.y + @as(f32, @floatFromInt(s.cur_row - start)) * f.cell_h;
         const cx = r.x + @as(f32, @floatFromInt(s.cur_col)) * f.cell_w;
         switch (s.cursor_shape) {
-            .bar => gfx.fill(.{ .x = cx, .y = cy, .w = @max(@round(f.cell_w * 0.12), 2), .h = f.cell_h }, theme.cursor),
+            .bar => gfx.caret(.{ .x = cx, .y = cy, .w = @max(@round(f.cell_w * 0.12), 2), .h = f.cell_h }, theme.cursor),
             .underline => {
                 const h = @max(@round(f.cell_h * 0.1), 2);
-                gfx.fill(.{ .x = cx, .y = cy + f.cell_h - h, .w = f.cell_w, .h = h }, theme.cursor);
+                gfx.caret(.{ .x = cx, .y = cy + f.cell_h - h, .w = f.cell_w, .h = h }, theme.cursor);
             },
             .block => {
                 // The cell in the cursor's color, its character in the
@@ -3691,8 +3839,8 @@ fn drawPane(gfx: *Gfx, theme: *const Theme, f: *Gfx.Face, s: *Screen, r: Rect, p
                 const line = if (s.cur_row < s.lines.items.len) s.lines.items[s.cur_row].items else &.{};
                 const cell: ?Screen.Cell = if (s.cur_col < line.len) line[s.cur_col] else null;
                 const cells: u2 = if (cell) |cl| (if (cl.attrs.wide) 2 else 1) else 1;
-                gfx.fill(.{ .x = cx, .y = cy, .w = f.cell_w * @as(f32, @floatFromInt(cells)), .h = f.cell_h }, theme.cursor);
-                if (cell) |cl| if (cl.cp != 0) gfx.glyphCellsStyled(f, cx, cy, cl.cp, cl.extra, cells, pane_bg, Gfx.style(cl.attrs.bold, cl.attrs.italic));
+                gfx.caret(.{ .x = cx, .y = cy, .w = f.cell_w * @as(f32, @floatFromInt(cells)), .h = f.cell_h }, theme.cursor);
+                if (cell) |cl| if (cl.cp != 0) gfx.glyphCellsStyled(f, cx, cy, cl.cp, s.marksOf(&cl.extra), cells, pane_bg, Gfx.style(cl.attrs.bold, cl.attrs.italic));
             },
         }
     }

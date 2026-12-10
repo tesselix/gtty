@@ -1,0 +1,48 @@
+# SPDX-FileCopyrightText: 2026 Sagi Forbes Nagar
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Web links in the text, links a program prints (OSC 8), a program's copy
+# (OSC 52):
+#   GTTY_SHOW_DRY=1 zig build run -- --script test/weblink.gt
+# It overwrites the clipboard. (Coordinates: the default size, the prompt
+# on rows 1, 3 and 5.)
+# weblink-1: the address outlined without the comma, its help line.
+# weblink-2: "would open https://gtty.example/a?b=1".
+# weblink-3: "manual" outlined, the help line says https://docs.example/x.
+# weblink-4: the right-click menu: Open Link, Copy Link.
+# weblink-5: "copied https://docs.example/x".
+# weblink-6: "its program copied hello from afar".
+# weblink-7: typed "curl", a click put the address there, quoted (the
+# script drops the blank after curl).
+/s bash
+/wait 1500
+/type PS1='$ '; clear
+/wait 400
+/type echo see https://gtty.example/a?b=1, or not
+/wait 300
+/type printf '\033]8;;https://docs.example/x\033\\manual\033]8;;\033\\ here\n'
+/wait 500
+/move 150 66
+/wait 300
+/shot weblink-1.bmp
+/dclick 150 66
+/wait 300
+/shot weblink-2.bmp
+/move 40 102
+/wait 300
+/shot weblink-3.bmp
+/rclick 40 102
+/wait 300
+/shot weblink-4.bmp
+/key escape
+/click 40 102
+/wait 300
+/shot weblink-5.bmp
+/type printf '\033]52;c;aGVsbG8gZnJvbSBhZmFy\007'
+/wait 400
+/shot weblink-6.bmp
+/text curl 
+/wait 200
+/click 150 66
+/wait 400
+/shot weblink-7.bmp
+/quit

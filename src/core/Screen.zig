@@ -20,6 +20,7 @@
 const std = @import("std");
 const color = @import("color.zig");
 const wcwidth = @import("wcwidth.zig");
+const web_link = @import("web_link.zig");
 const Color = color.Color;
 
 pub const Attrs = packed struct(u8) {
@@ -56,15 +57,29 @@ pub const Zone = enum(u2) { none, input, output, ai };
 /// and went on to the next row. Text exports skip it.
 pub const Cell = struct {
     cp: u21 = ' ',
-    /// A zero-width character that followed (combining accent, variation
-    /// selector, ZWJ), kept so copied text is what was printed; 0 = none.
+    /// The zero-width characters that followed (combining accents, vowel
+    /// points, variation selector, ZWJ), kept so copied text is what was
+    /// printed: 0 none, one as itself, several as `marks_base` + their
+    /// index in the screen's `marks` (read with `marksOf`).
     extra: u21 = 0,
+    /// The web link (OSC 8) the character is part of: 0 none, else its
+    /// number in the screen's `links` + 1 (`linkOf`).
+    link: u16 = 0,
     fg: Color = .{},
     bg: Color = .{},
     attrs: Attrs = .{},
 };
 
 pub const Line = std.ArrayList(Cell);
+
+/// Zero-width characters kept per cell at most; more are dropped.
+pub const max_marks = 8;
+/// Several zero-width characters in one cell, 0 after the last.
+const Marks = [max_marks]u21;
+/// `Cell.extra` from here on (above Unicode) is an index into `marks`.
+const marks_base: u21 = 0x110000;
+/// Different sequences kept at most (random input could make any number).
+const marks_limit = 16_384;
 
 /// A caret position in the buffer: absolute line index (into `lines`) and a
 /// column boundary (0 = before the first cell, `cols` = after the last).
@@ -109,6 +124,19 @@ const Screen = @This();
 pub const default_max_lines: usize = 65_536;
 
 gpa: std.mem.Allocator,
+/// The different runs of two or more zero-width characters seen, each kept
+/// once (`Cell.extra`), and where each one is.
+marks: std.ArrayList(Marks) = .empty,
+marks_index: std.AutoHashMapUnmanaged(Marks, u21) = .empty,
+/// The different addresses programs gave links (OSC 8), each kept once
+/// (`Cell.link`), and the one text written now gets (`Cell.link` form).
+links: std.ArrayList([]u8) = .empty,
+links_index: std.StringHashMapUnmanaged(u16) = .empty,
+cur_link: u16 = 0,
+/// A program's copy (OSC 52), still in base64, as it comes; and one that
+/// is complete, decoded, until the owner takes it (`takeClip`).
+clip_in: std.ArrayList(u8) = .empty,
+clip: ?[]u8 = null,
 lines: std.ArrayList(Line) = .empty,
 /// Parallel to `lines`: the row ends in a soft wrap (the text hit the right
 /// edge and went on to the next row), as opposed to a newline.
@@ -223,6 +251,8 @@ region_bot: u16 = std.math.maxInt(u16),
 /// `rows` rows from `base`; leaving it removes the page and puts the
 /// cursor back. Inside it nothing scrolls into the scrollback.
 alt: ?struct { base: usize, row: usize, col: u16 } = null,
+/// It was on at some time (a full-screen program ran).
+had_alt: bool = false,
 /// Cursor keys in application mode (`ESC[?1h`): arrows go as `ESC O A`.
 app_cursor: bool = false,
 /// The program hid the cursor (`ESC[?25l`, DECTCEM; `ESC[?25h` shows it).
@@ -269,7 +299,13 @@ state: State = .ground,
 osc_buf: [4100]u8 = undefined,
 osc_len: usize = 0,
 osc_start: u64 = 0,
-params: [16]u32 = [_]u32{0} ** 16,
+params: [32]u32 = @splat(0),
+/// The parameter came after a `:`: it belongs to the one before it
+/// (`4:3`, `38:2::r:g:b`), not a code of its own.
+param_sub: [32]bool = @splat(false),
+/// The CSI being read had an intermediate byte other than a space
+/// (`ESC[1$r`): another command than the final byte alone; ignored.
+csi_other: bool = false,
 nparams: usize = 0,
 param_started: bool = false,
 private: u8 = 0,
@@ -287,6 +323,20 @@ pub fn deinit(s: *Screen) void {
     for (s.lines.items) |*l| l.deinit(s.gpa);
     s.lines.deinit(s.gpa);
     s.wrapped.deinit(s.gpa);
+    s.marks.deinit(s.gpa);
+    s.marks_index.deinit(s.gpa);
+    s.dropLinks();
+    s.links.deinit(s.gpa);
+    s.links_index.deinit(s.gpa);
+    s.clip_in.deinit(s.gpa);
+    if (s.clip) |t| s.gpa.free(t);
+}
+
+fn dropLinks(s: *Screen) void {
+    for (s.links.items) |l| s.gpa.free(l);
+    s.links.clearRetainingCapacity();
+    s.links_index.clearRetainingCapacity();
+    s.cur_link = 0;
 }
 
 /// New grid size. A new width reflows the text to fill it.
@@ -316,6 +366,9 @@ pub fn clear(s: *Screen) void {
     for (s.lines.items) |*l| l.deinit(s.gpa);
     s.lines.clearRetainingCapacity();
     s.wrapped.clearRetainingCapacity();
+    s.marks.clearRetainingCapacity(); // no cell is left that uses them
+    s.marks_index.clearRetainingCapacity();
+    s.dropLinks();
     s.dropped = 0;
     s.line_base += n_rows + 1; // numbers are never reused
     s.head_partial = false;
@@ -404,6 +457,9 @@ fn feedByte(s: *Screen, b: u8) void {
             else => {
                 if (s.osc_len < s.osc_buf.len) s.osc_buf[s.osc_len] = b;
                 s.osc_len +|= 1;
+                // A copy can be longer than any other: kept on its own.
+                if (s.osc_len > 3 and s.clip_in.items.len <= clip_max and std.mem.startsWith(u8, &s.osc_buf, "52;"))
+                    s.clip_in.append(s.gpa, b) catch {};
             },
         },
         .osc_esc => if (b == '\\') {
@@ -486,11 +542,14 @@ fn escape(s: *Screen, b: u8) void {
             s.param_started = false;
             s.private = 0;
             s.csi_space = false;
+            s.csi_other = false;
             @memset(&s.params, 0);
+            @memset(&s.param_sub, false);
         },
         ']' => {
             s.state = .osc;
             s.osc_len = 0;
+            s.clip_in.clearRetainingCapacity();
             s.osc_start = s.fed -| 1; // its ESC
         },
         'P', 'X', '^', '_' => s.state = .str, // DCS / SOS / PM / APC
@@ -523,6 +582,7 @@ fn escape(s: *Screen, b: u8) void {
             s.mouseOff();
             s.charsetsOff();
             s.insert_mode = false;
+            s.cur_link = 0;
             s.cursor_shape = .bar;
             s.clear();
         },
@@ -536,8 +596,10 @@ fn escape(s: *Screen, b: u8) void {
 /// nothing.
 fn oscEnd(s: *Screen) void {
     s.state = .ground;
+    if (s.osc_len >= 3 and std.mem.startsWith(u8, &s.osc_buf, "52;")) return s.oscClip();
     if (s.osc_len > s.osc_buf.len) return; // too long to read
     const p = s.osc_buf[0..s.osc_len];
+    if (std.mem.startsWith(u8, p, "8;")) return s.oscLink(p[2..]);
     if (std.mem.startsWith(u8, p, "7;")) return s.oscFolder(p[2..]);
     if (std.mem.eql(u8, p, "10;?") or std.mem.eql(u8, p, "11;?")) {
         const rgb = if (p[1] == '0') s.body_fg else s.body_bg;
@@ -553,6 +615,7 @@ fn oscEnd(s: *Screen) void {
             s.mouseOff();
             s.charsetsOff();
             s.insert_mode = false;
+            s.cur_link = 0;
             s.cursor_shape = .bar;
         },
         'B' => {
@@ -574,6 +637,7 @@ fn oscEnd(s: *Screen) void {
             s.mouseOff();
             s.charsetsOff();
             s.insert_mode = false;
+            s.cur_link = 0;
             s.cursor_shape = .bar;
             s.at_prompt = true;
             s.prompt_row = s.cur_row;
@@ -590,6 +654,89 @@ fn oscEnd(s: *Screen) void {
         },
         else => {},
     }
+}
+
+/// The most a program's copy can be, in base64 (longer: dropped whole).
+const clip_max = 4 * 1024 * 1024;
+
+/// OSC 52: `<selections>;<base64>`: the program (tmux, vim, one on another
+/// machine over ssh) copies text. `?` asks for the clipboard's text: never
+/// answered (whatever runs in the window could read it).
+fn oscClip(s: *Screen) void {
+    defer s.clip_in.clearAndFree(s.gpa);
+    const p = s.clip_in.items;
+    if (p.len > clip_max) return;
+    const semi = std.mem.indexOfScalar(u8, p, ';') orelse return;
+    // c: the clipboard (nothing: the same), s: the "configured" one; not
+    // p / q / 0–7, X11's other selections.
+    if (semi > 0 and std.mem.indexOfAny(u8, p[0..semi], "cs") == null) return;
+    const b64 = std.mem.trimEnd(u8, p[semi + 1 ..], "=");
+    const dec = std.base64.standard_no_pad.Decoder;
+    const len = dec.calcSizeForSlice(b64) catch return;
+    if (len == 0) return; // "clear the clipboard": left as it is
+    const out = s.gpa.alloc(u8, len) catch return;
+    dec.decode(out, b64) catch return s.gpa.free(out);
+    if (!std.unicode.utf8ValidateSlice(out) or std.mem.indexOfScalar(u8, out, 0) != null) return s.gpa.free(out);
+    if (s.clip) |old| s.gpa.free(old);
+    s.clip = out;
+}
+
+/// The text the program copied since the last call (the caller frees it).
+pub fn takeClip(s: *Screen) ?[]u8 {
+    defer s.clip = null;
+    return s.clip;
+}
+
+/// OSC 8: `<params>;<address>` starts a link, the text that follows is
+/// part of it; no address ends it. Only web addresses are kept: a file's
+/// (`ls --hyperlink`) is found from its name by the file opener.
+fn oscLink(s: *Screen, p: []const u8) void {
+    s.cur_link = 0;
+    const semi = std.mem.indexOfScalar(u8, p, ';') orelse return;
+    const url = p[semi + 1 ..];
+    if (!web_link.isWeb(url)) return;
+    if (s.links_index.get(url)) |i| {
+        s.cur_link = i;
+        return;
+    }
+    if (s.links.items.len == std.math.maxInt(u16)) return;
+    const copy = s.gpa.dupe(u8, url) catch return;
+    s.links.append(s.gpa, copy) catch return s.gpa.free(copy);
+    const n: u16 = @intCast(s.links.items.len);
+    s.links_index.put(s.gpa, copy, n) catch {
+        s.gpa.free(s.links.pop().?);
+        return;
+    };
+    s.cur_link = n;
+}
+
+/// The address of a cell's link (OSC 8); null when it has none.
+pub fn linkOf(s: *const Screen, cell: Cell) ?[]const u8 {
+    return if (cell.link == 0) null else s.links.items[cell.link - 1];
+}
+
+/// The link of the character at cell `col` of logical line `line_no`, and
+/// the cells [start, end) of the line it covers.
+pub fn linkAt(s: *const Screen, line_no: u64, col: u32) ?struct { url: []const u8, start: u32, end: u32 } {
+    const rows = s.rowsOf(line_no) orelse return null;
+    var off: u32 = 0;
+    var start: u32 = 0;
+    var run: u16 = 0; // the link of the cells since `start`
+    var found: ?u16 = null;
+    scan: for (s.lines.items[rows[0] .. rows[1] + 1]) |l| for (l.items) |cell| {
+        if (cell.link != run) {
+            if (found != null) break :scan;
+            run = cell.link;
+            start = off;
+        }
+        if (off == col) {
+            if (run == 0) return null;
+            found = run;
+        }
+        off += 1;
+    };
+    const n = found orelse return null;
+    return .{ .url = s.links.items[n - 1], .start = start, .end = off };
 }
 
 /// OSC 7: `file://<host><path>`, the path %-encoded where needed.
@@ -654,11 +801,14 @@ fn csi(s: *Screen, b: u8) void {
         },
         ';', ':' => {
             if (s.nparams == 0) s.nparams = 1;
-            if (s.nparams < s.params.len) s.nparams += 1;
+            if (s.nparams < s.params.len) {
+                s.param_sub[s.nparams] = b == ':';
+                s.nparams += 1;
+            }
         },
         '?', '>', '<', '=' => s.private = b,
         ' ' => s.csi_space = true,
-        0x21...0x2f => {}, // other intermediates
+        0x21...0x2f => s.csi_other = true,
         0x40...0x7e => {
             s.state = .ground;
             s.dispatchCsi(b);
@@ -682,7 +832,10 @@ fn privateMode(s: *Screen, final: u8) void {
     for (s.params[0..s.nparams]) |p| switch (p) {
         1 => s.app_cursor = on,
         25 => s.cursor_hidden = !on,
-        47, 1047, 1049 => if (on) s.enterAlt() else s.leaveAlt(),
+        47, 1047, 1049 => if (on) {
+            s.had_alt = true;
+            s.enterAlt();
+        } else s.leaveAlt(),
         9, 1000, 1002, 1003 => {
             const m: MouseMode = switch (p) {
                 9 => .press,
@@ -806,6 +959,7 @@ fn query(s: *Screen, final: u8) void {
 }
 
 fn dispatchCsi(s: *Screen, final: u8) void {
+    if (s.csi_other) return;
     if (final == 'n' or final == 'c') return s.query(final);
     if (s.private != 0) return s.privateMode(final);
     if (s.csi_space) {
@@ -904,14 +1058,21 @@ fn sgr(s: *Screen) void {
         return;
     }
     var i: usize = 0;
-    while (i < s.nparams) : (i += 1) {
+    while (i < s.nparams) {
         const p = s.params[i];
+        // Its `:` values (`4:3`): read with it, never as codes.
+        const sub_start = i + 1;
+        i = sub_start;
+        while (i < s.nparams and s.param_sub[i]) i += 1;
+        const sub = s.params[sub_start..i];
         switch (p) {
             0 => s.pen = .{},
             1 => s.pen.attrs.bold = true,
             2 => s.pen.attrs.dim = true,
             3 => s.pen.attrs.italic = true,
-            4 => s.pen.attrs.underline = true,
+            // `4:0` off; the shapes (double, curly, dotted, dashed) are
+            // drawn as a plain line.
+            4 => s.pen.attrs.underline = sub.len == 0 or sub[0] != 0,
             7 => s.pen.attrs.inverse = true,
             21, 22 => {
                 s.pen.attrs.bold = false;
@@ -926,24 +1087,47 @@ fn sgr(s: *Screen) void {
             49 => s.pen.bg = .{},
             90...97 => s.setFg(Color.indexed(@intCast(p - 90 + 8))),
             100...107 => s.setBg(Color.indexed(@intCast(p - 100 + 8))),
-            38, 48 => {
-                var c: Color = .{};
-                if (i + 1 < s.nparams and s.params[i + 1] == 5 and i + 2 < s.nparams) {
-                    c = Color.indexed(@intCast(@min(s.params[i + 2], 255)));
-                    i += 2;
-                } else if (i + 1 < s.nparams and s.params[i + 1] == 2 and i + 4 < s.nparams) {
-                    c = Color.rgb(
-                        @intCast(@min(s.params[i + 2], 255)),
-                        @intCast(@min(s.params[i + 3], 255)),
-                        @intCast(@min(s.params[i + 4], 255)),
-                    );
-                    i += 4;
-                } else break;
-                if (p == 38) s.setFg(c) else s.setBg(c);
+            // Text, background and underline color (58: read so that its
+            // values aren't taken for codes; the line has the text's color).
+            38, 48, 58 => {
+                const col: ?Color = if (sub.len > 0) colonColor(sub) else (s.semicolonColor(&i) orelse break);
+                if (col) |v| switch (p) {
+                    38 => s.setFg(v),
+                    48 => s.setBg(v),
+                    else => {},
+                };
             },
             else => {},
         }
     }
+}
+
+fn rgbOf(v: []const u32) Color {
+    return Color.rgb(@intCast(@min(v[0], 255)), @intCast(@min(v[1], 255)), @intCast(@min(v[2], 255)));
+}
+
+/// The color after `38:`: `5:n`, `2:r:g:b`, or the standard's
+/// `2:<color space>:r:g:b` (the color space usually empty). Null: another
+/// form; the color stays.
+fn colonColor(sub: []const u32) ?Color {
+    if (sub[0] == 5 and sub.len >= 2) return Color.indexed(@intCast(@min(sub[1], 255)));
+    if (sub[0] != 2) return null;
+    return if (sub.len >= 5) rgbOf(sub[2..5]) else if (sub.len == 4) rgbOf(sub[1..4]) else null;
+}
+
+/// The color after `38;` (`5;n` or `2;r;g;b`) at parameter `i`, which moves
+/// past it. Null: cut short or unknown, so what follows can't be read.
+fn semicolonColor(s: *const Screen, i: *usize) ?Color {
+    const v = s.params[i.*..s.nparams];
+    if (v.len >= 2 and v[0] == 5) {
+        i.* += 2;
+        return Color.indexed(@intCast(@min(v[1], 255)));
+    }
+    if (v.len >= 4 and v[0] == 2) {
+        i.* += 4;
+        return rgbOf(v[1..4]);
+    }
+    return null;
 }
 
 /// The C mark: the command line typed since the B mark (input cells only;
@@ -961,9 +1145,7 @@ fn readCommand(s: *Screen) void {
         while (col < l.len) : (col += 1) {
             const cell = l[col];
             if (cell.attrs.zone != .input or cell.cp == 0) continue;
-            const len = std.unicode.utf8CodepointSequenceLength(cell.cp) catch continue;
-            if (n + len > s.last_cmd_buf.len) break :rows;
-            n += std.unicode.utf8Encode(cell.cp, s.last_cmd_buf[n..][0..len]) catch continue;
+            n += s.cellsText(&[_]Pos{.{ .row = row, .col = @intCast(col) }}, s.last_cmd_buf[n..]) orelse break :rows;
         }
         if (!s.isWrapped(row) and row < s.cur_row and n < s.last_cmd_buf.len) {
             s.last_cmd_buf[n] = '\n';
@@ -1116,6 +1298,13 @@ fn cellAt(s: *const Screen, row: usize, col: usize) Cell {
     return s.lines.items[row].items[col];
 }
 
+/// `cp` as UTF-8 at the start of `buf`; null when it doesn't fit.
+fn encode(cp: u21, buf: []u8) ?usize {
+    const len = std.unicode.utf8CodepointSequenceLength(cp) catch return null;
+    if (len > buf.len) return null; // utf8Encode asserts the room
+    return std.unicode.utf8Encode(cp, buf) catch null;
+}
+
 /// The cells' text as UTF-8 in `buf` (spacers and pads left out); null
 /// when it doesn't fit.
 fn cellsText(s: *const Screen, cells: anytype, buf: []u8) ?usize {
@@ -1123,8 +1312,8 @@ fn cellsText(s: *const Screen, cells: anytype, buf: []u8) ?usize {
     for (cells) |p| {
         const cell = s.cellAt(p.row, p.col);
         if (cell.cp == 0) continue;
-        n += std.unicode.utf8Encode(cell.cp, buf[n..][0..@min(4, buf.len - n)]) catch return null;
-        if (cell.extra != 0) n += std.unicode.utf8Encode(cell.extra, buf[n..][0..@min(4, buf.len - n)]) catch return null;
+        n += encode(cell.cp, buf[n..]) orelse return null;
+        for (s.marksOf(&cell.extra)) |m| n += encode(m, buf[n..]) orelse return null;
     }
     return n;
 }
@@ -1194,6 +1383,7 @@ fn put(s: *Screen, cp: u21) void {
     if (s.insert_mode) s.insertBlanks(w);
     var cell = s.pen;
     cell.cp = cp;
+    cell.link = s.cur_link;
     cell.attrs.wide = w == 2 and s.cols >= 2;
     // A full-screen program's page gets no marks (its echo isn't a typed line).
     cell.attrs.zone = if (s.alt != null) .none else if (s.echo) .input else if (s.ai != .off and s.zone != .none) .ai else s.zone;
@@ -1227,7 +1417,36 @@ fn combine(s: *Screen, cp: u21) void {
     var col: usize = @min(s.cur_col, l.len) -| 1;
     if (col >= l.len) return;
     if (l[col].cp == 0 and col > 0 and l[col - 1].attrs.wide) col -= 1;
-    if (l[col].extra == 0 and l[col].cp != 0) l[col].extra = cp;
+    if (l[col].cp != 0) l[col].extra = s.withMark(l[col].extra, cp);
+}
+
+/// `extra` (as in `Cell`) with one more zero-width character; unchanged
+/// when there is no more room.
+fn withMark(s: *Screen, extra: u21, cp: u21) u21 {
+    if (extra == 0) return cp;
+    var m: Marks = @splat(0);
+    const have = s.marksOf(&extra);
+    if (have.len == max_marks) return extra;
+    @memcpy(m[0..have.len], have);
+    m[have.len] = cp;
+    if (s.marks_index.get(m)) |x| return x;
+    if (s.marks.items.len == marks_limit) return extra;
+    const x: u21 = marks_base + @as(u21, @intCast(s.marks.items.len));
+    s.marks.append(s.gpa, m) catch return extra;
+    s.marks_index.put(s.gpa, m, x) catch {
+        _ = s.marks.pop();
+        return extra;
+    };
+    return x;
+}
+
+/// The zero-width characters of a cell, from its `extra` (a pointer: one
+/// character is the slice itself). Valid until more output is fed.
+pub fn marksOf(s: *const Screen, extra: *const u21) []const u21 {
+    if (extra.* == 0) return &.{};
+    if (extra.* < marks_base) return extra[0..1];
+    const m = &s.marks.items[extra.* - marks_base];
+    return m[0 .. std.mem.indexOfScalar(u21, m, 0) orelse m.len];
 }
 
 /// After an edit that moved or cut cells (delete / insert / erase): a
@@ -1658,15 +1877,13 @@ fn reflow(s: *Screen, new_cols: u16) !void {
 
 // ---------------------------------------------------------------- export
 
-/// A cell's text: its character and the zero-width one kept with it;
+/// A cell's text: its character and the zero-width ones kept with it;
 /// nothing for a spacer / pad.
-fn appendCell(out: *std.ArrayList(u8), gpa: std.mem.Allocator, c: Cell) !void {
+fn appendCell(s: *const Screen, out: *std.ArrayList(u8), gpa: std.mem.Allocator, c: Cell) !void {
     if (c.cp == 0) return;
     var buf: [4]u8 = undefined;
-    for ([_]u21{ c.cp, c.extra }) |cp| if (cp != 0) {
-        const len = std.unicode.utf8Encode(cp, &buf) catch 1;
-        try out.appendSlice(gpa, buf[0..len]);
-    };
+    try out.appendSlice(gpa, buf[0 .. std.unicode.utf8Encode(c.cp, &buf) catch 1]);
+    for (s.marksOf(&c.extra)) |m| try out.appendSlice(gpa, buf[0 .. std.unicode.utf8Encode(m, &buf) catch continue]);
 }
 
 /// Plain text of the whole buffer, trailing spaces and blank lines removed.
@@ -1680,7 +1897,7 @@ pub fn plainText(s: *const Screen, gpa: std.mem.Allocator) ![]u8 {
         if (!wrap) while (end > 0 and l.items[end - 1].cp == ' ') {
             end -= 1;
         };
-        for (l.items[0..end]) |c| try appendCell(&out, gpa, c);
+        for (l.items[0..end]) |c| try s.appendCell(&out, gpa, c);
         if (i + 1 < n and !wrap) try out.append(gpa, '\n');
     }
     while (out.items.len > 0 and out.items[out.items.len - 1] == '\n') _ = out.pop();
@@ -1703,7 +1920,7 @@ pub fn selectedText(s: *const Screen, gpa: std.mem.Allocator, sel: Selection) ![
         if (!joined) while (end > start and l[end - 1].cp == ' ') {
             end -= 1;
         };
-        for (l[start..end]) |c| try appendCell(&out, gpa, c);
+        for (l[start..end]) |c| try s.appendCell(&out, gpa, c);
         if (row < b.row and !joined) try out.append(gpa, '\n');
     }
     return out.toOwnedSlice(gpa);
@@ -1840,7 +2057,7 @@ pub fn ansiText(s: *const Screen, gpa: std.mem.Allocator) ![]u8 {
                 try out.append(gpa, 'm');
                 pen = c;
             }
-            try appendCell(&out, gpa, c);
+            try s.appendCell(&out, gpa, c);
         }
         if (i + 1 < n and !wrap) try out.append(gpa, '\n');
     }
@@ -2462,4 +2679,111 @@ test "cursor shape (DECSCUSR)" {
     try std.testing.expectEqual(CursorShape.block, s.cursor_shape);
     s.feed("\x1b]133;D;0\x07");
     try std.testing.expectEqual(CursorShape.bar, s.cursor_shape);
+}
+
+test "several zero-width characters on one character are all kept" {
+    var s = Screen.init(std.testing.allocator);
+    defer s.deinit();
+    s.resize(6, 3);
+    // Hebrew shin + shin dot + qamats, a Vietnamese vowel with two accents,
+    // the same again (kept once), an emoji with a selector and a joiner.
+    const in = "\u{5e9}\u{5c1}\u{5b8}a\u{323}\u{302}a\u{323}\u{302}\u{2764}\u{fe0f}\u{200d}";
+    s.feed(in);
+    try std.testing.expectEqual(@as(u16, 4), s.cur_col);
+    try std.testing.expectEqual(@as(usize, 3), s.marks.items.len);
+    const t = try textOf(&s);
+    defer std.testing.allocator.free(t);
+    try std.testing.expectEqualStrings(in, t);
+    // Reflow keeps them; more than fit are dropped.
+    s.resize(3, 3);
+    s.resize(6, 3);
+    const t2 = try textOf(&s);
+    defer std.testing.allocator.free(t2);
+    try std.testing.expectEqualStrings(in, t2);
+    s.feed("\r\nx" ++ "\u{301}" ** (max_marks + 3));
+    const x = s.line(s.cur_row).items[0];
+    try std.testing.expectEqual(@as(usize, max_marks), s.marksOf(&x.extra).len);
+}
+
+test "SGR values after a colon belong to their code" {
+    var s = Screen.init(std.testing.allocator);
+    defer s.deinit();
+    s.resize(10, 2);
+    s.feed("\x1b[4:3m"); // curly underline (neovim, LSP errors)
+    try std.testing.expect(s.pen.attrs.underline and !s.pen.attrs.italic);
+    s.feed("\x1b[1;4:0m"); // the underline off, not everything
+    try std.testing.expect(!s.pen.attrs.underline and s.pen.attrs.bold);
+    s.feed("\x1b[0;58:2::1:3:7;58;2;1;3;7;58;5;1;58:5:3;59;4m"); // underline colors
+    try std.testing.expect(s.pen.attrs.underline and !s.pen.attrs.bold and !s.pen.attrs.italic and !s.pen.attrs.inverse);
+    try std.testing.expect(s.pen.fg.eql(.{}));
+    s.feed("\x1b[38:2::10:20:30;48:5:9m");
+    try std.testing.expect(s.pen.fg.eql(Color.rgb(10, 20, 30)));
+    try std.testing.expect(s.pen.bg.eql(Color.indexed(9)));
+    s.feed("\x1b[38:2:1:2:3;1m");
+    try std.testing.expect(s.pen.fg.eql(Color.rgb(1, 2, 3)) and s.pen.attrs.bold);
+    s.feed("\x1b[0;38;2;4;5;6;48;5;7;3m");
+    try std.testing.expect(s.pen.fg.eql(Color.rgb(4, 5, 6)) and s.pen.bg.eql(Color.indexed(7)) and s.pen.attrs.italic);
+    // Another command with the same final byte isn't SGR / a move.
+    s.feed("\x1b[0m\x1b[1$mx");
+    try std.testing.expect(!s.pen.attrs.bold);
+}
+
+test "a name longer than the look-up's buffer is skipped" {
+    var s = Screen.init(std.testing.allocator);
+    defer s.deinit();
+    s.resize(80, 5);
+    s.feed("中" ** 500 ++ "\r\n"); // 1500 bytes in one word
+    const Ctx = struct {
+        pub fn kind(_: *@This(), _: []const u8) NameKind {
+            return .none;
+        }
+        pub fn found(_: *@This(), _: NameKind, _: TextRange, _: []const u8) void {}
+    };
+    var ctx: Ctx = .{};
+    try std.testing.expect(!s.markNames(0, s.cur_row, &ctx));
+}
+
+test "links a program prints (OSC 8)" {
+    var s = Screen.init(std.testing.allocator);
+    defer s.deinit();
+    s.resize(6, 4);
+    // Over a wrap, through a color change; the same address is kept once.
+    s.feed("a \x1b]8;id=1;https://x.io/a;b\x1b\\li\x1b[1mnk\x1b[0med\x1b]8;;\x07 z\r\n");
+    s.feed("\x1b]8;;https://x.io/a;b\x07q\x1b]8;;\x07 \x1b]8;;file:///etc/hosts\x07f\x1b]8;;\x07");
+    try std.testing.expectEqual(@as(usize, 1), s.links.items.len);
+    const l = s.linkAt(0, 3).?;
+    try std.testing.expectEqualStrings("https://x.io/a;b", l.url);
+    try std.testing.expectEqual(@as(u32, 2), l.start);
+    try std.testing.expectEqual(@as(u32, 8), l.end);
+    try std.testing.expect(s.linkAt(0, 0) == null);
+    try std.testing.expect(s.linkAt(0, 8) == null);
+    try std.testing.expectEqual(@as(u32, 1), s.linkAt(1, 0).?.end);
+    try std.testing.expect(s.linkAt(1, 2) == null); // a file: not a web link
+    // A program that died with a link open: the prompt isn't part of it.
+    s.feed("\x1b]8;;https://x.io\x07\x1b]133;D;0\x07");
+    try std.testing.expectEqual(@as(u16, 0), s.cur_link);
+}
+
+test "a program's copy (OSC 52)" {
+    const gpa = std.testing.allocator;
+    var s = Screen.init(gpa);
+    defer s.deinit();
+    s.feed("\x1b]52;c;aGVsbG8=\x07");
+    const a = s.takeClip().?;
+    defer gpa.free(a);
+    try std.testing.expectEqualStrings("hello", a);
+    try std.testing.expect(s.takeClip() == null);
+    // tmux names no selection; longer than any other OSC.
+    s.feed("\x1b]52;;" ++ "YWJj" ** 3000 ++ "\x1b\\x");
+    const b = s.takeClip().?;
+    defer gpa.free(b);
+    try std.testing.expectEqualStrings("abc" ** 3000, b);
+    // A question is never answered; X11's primary, junk and an empty one
+    // change nothing.
+    s.feed("\x1b]52;c;?\x07\x1b]52;p;aGVsbG8=\x07\x1b]52;c;a$b\x07\x1b]52;c;\x07\x1b]52;c;/w==\x07");
+    try std.testing.expect(s.takeClip() == null);
+    try std.testing.expectEqualStrings("", s.takeReplies());
+    const t = try textOf(&s);
+    defer gpa.free(t);
+    try std.testing.expectEqualStrings("x", t);
 }

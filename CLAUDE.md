@@ -529,20 +529,62 @@ the shell. Users expect it to behave like a shell in a terminal.
   → `App.openFind`: the focused window, else the current one): a box in
   the title bar right of the title, before minimize (`JobWindow.find_r`,
   `find_text`: a `LineEdit`, null = closed; windows area only), with a
-  dim `find` placeholder, the number of matches on screen (red 0) and a
+  dim `find` placeholder, the number of matches (red 0) and a
   ×. Every match on screen is highlighted from the second character
   (`find.min_len`; any case, `find.fold`; across wrapped rows;
   `find.rowHits` per drawn row in `drawPane`: dark text on
   `Theme.find`, amber; the selection wins). The box has the keyboard
   while `JobWindow.find_keys` (one window at most; `App.findTarget`):
   typed text, its editing keys (`JobWindow.findKey`), ⌘V / ⌘A in it,
-  other keys dropped, ⌘ / Ctrl+Shift keys gtty's; Enter / Tab / any
+  other keys dropped, ⌘ / Ctrl+Shift keys gtty's; Tab / any
   click elsewhere leave it (highlights stay), Esc or × closes find, ⌘F
-  again selects its text; the prompt label says so. Mouse in the box
+  again selects its text; **all the text in memory** (2026-12-10):
+  Enter / ↑ = the match above, ⇧Enter / ↓ below (`findStep`, around at
+  the ends; the view moves only when the match isn't in it), the current
+  one `Theme.find_at` (orange, `find_at`: a `TextPos`), the count
+  "3/17" (`find.scan`, one pass; `findRefresh` each frame: at once when
+  the text typed changes, else ≤ every 250 ms while output comes); the prompt label says so. Mouse in the box
   (`JobWindow.findPress` / `findDrag`, `App.text_drag`): a click puts
   the cursor there (Shift extends), double click a word, triple all,
   dragging selects; ⌘C / ⌘X copy / cut its selection. Test:
   `test/find.gt`.
+- **Open Output in Editor** (2026-12-10; right-click menu, above Env &
+  Aliases, `Menu.edit_output_open`, `App.openOutput`): `copyText` into
+  `<tmp>/output-<serial>-<n>.txt`, `${VISUAL:-${EDITOR:-less}}` on it in
+  a job window "output of #N" (the user's zsh / bash / ksh with `-i`,
+  else `/bin/sh`); `Spec.close_done`: exit 0 and nothing printed or a
+  full-screen program (`Screen.had_alt`) → the window closes, the
+  keyboard goes back to `Spec.from`. Test: `test/output-editor.gt`.
+- **Web links** (2026-12-10; `src/core/web_link.zig`, pure;
+  `JobWindow.webHover` / `webAt` / `web`, before the file opener in
+  `App.sendHover`, on / off with `file-opener`): http(s) addresses in the
+  text, and OSC 8 links (`Screen.links`, `Cell.link`, `linkAt`; only
+  http(s) kept, the real address first in the help line). Outlined as a
+  file name, no icon; double click or ⌘ / Ctrl-click opens
+  (`App.openLink`, `GTTY_SHOW_DRY=1` only says so), a click copies it or
+  types it into a command being typed (`insertLink`), right click =
+  `openLinkMenu` (`Menu.Purpose.link`). Also in ssh windows. Test:
+  `test/weblink.gt`.
+- **Emoji picker** (2026-12-10; right-click row under Paste,
+  `Menu.edit_emoji`, job windows and the prompt; ⌃⌘Space, Linux Ctrl+.,
+  `emojiKeyPressed`, first in `onKey`; `src/sys/gtty_emoji.{h,m,c}`):
+  `App.openEmoji` → after the next frame `showEmoji` (the cursor is at its
+  place then). macOS: the system's Character Viewer at the text cursor;
+  its popover takes the key focus, SDL then removes its text view and
+  drops text, so `gtty_emoji.m` has its own `NSTextInputClient`; the pick
+  comes through `gtty_emoji_take` → `takeEmoji` → `onText`. Linux: no
+  picker an app can ask, so the first installed of plasma-emojier,
+  gnome-characters, emote, smile, `ibus emoji` is started (it copies, the
+  user pastes); none: row dimmed. `Gfx.caret` draws every text cursor of
+  gtty's main window and keeps its place (`caret_r`) →
+  `SDL_SetTextInputArea` (`updateTextArea`; input methods' windows too):
+  draw a new cursor with it, not `fill`. `GTTY_SHOW_DRY=1` only says so.
+  Test: `test/emoji.gt`.
+- **A program's copy** (OSC 52, 2026-12-10; config `program-copy`,
+  default on, Settings → General): `Screen.oscClip` → `takeClip` →
+  `App.programCopy` (clipboard + paste history + notice). Never answers
+  `?` (a program must not read the clipboard); ≤ 4 MB of base64, UTF-8
+  only; a window moved from another gtty doesn't copy again.
 - **Prompt editing** (2026-10-20, as a text editor; `Prompt.anchor`,
   `move`, `press` / `dragTo` / `posAt` from the last draw, `lay`;
   `App.promptKey`): ← / → (⌥ / Ctrl by words, ⌘ to the ends), Home /
@@ -817,7 +859,9 @@ the shell. Users expect it to behave like a shell in a terminal.
   (programs, other shells): xterm modified sequences `ESC[1;<mod>D`.
 - **Colors:** SGR colors (16 / 256 / truecolor, inverse, dim, underline) on
   the dark body; 16 colors = xterm's default table; bold makes colors 0–7
-  bright and is drawn in JetBrains Mono Bold, italic (SGR 3) in Italic,
+  bright (values after a `:` belong to their code, `Screen.param_sub`,
+  2026-12-10: `4:3` an underline drawn plain, `4:0` off,
+  `38:2::r:g:b`; underline colors, 58, are read and not drawn) and is drawn in JetBrains Mono Bold, italic (SGR 3) in Italic,
   both in BoldItalic (2026-11-20; `Gfx.style`, `glyphCellsStyled`, the
   faces opened per size when first needed, `Face.styled`; a character
   the style lacks: the regular font's; test `test/styles.gt`); unreadable
@@ -872,8 +916,12 @@ the shell. Users expect it to behave like a shell in a terminal.
   emoji shown as emoji). `Screen`: a wide character sets `Attrs.wide`, the
   next cell is a spacer (`cp` 0); one that doesn't fit in the last
   column wraps and leaves a pad (`cp` 0); a zero-width character is kept
-  in the cell before (`Cell.extra`) so copy gives back what was printed;
-  reflow never splits a pair. `Gfx`: characters JetBrains Mono lacks come
+  in the cell before (`Cell.extra`; since 2026-12-10 up to 8, several as
+  an index into `Screen.marks`: read them with `marksOf`) so copy gives
+  back what was printed; reflow never splits a pair. They are drawn
+  (2026-12-10; before, never): `core/compose.zig` (generated, Unicode
+  16) gives the font's own é for e + U+0301, else `Gfx.markOf` puts the
+  mark over the base from the base's font. Test: `test/marks.gt`. `Gfx`: characters JetBrains Mono lacks come
   from `fallback_fonts` (macOS Menlo, Apple Symbols, Arial Unicode, Apple
   Color Emoji; Linux DejaVu, Noto Symbols 2, Noto CJK, Noto Color Emoji,
   else `fc-match`), opened per size when first needed; wide or U+FE0F
@@ -1597,7 +1645,11 @@ decisions; items marked *open* are undecided.
   App.zig's tests run since 2026-11-20, `main.zig`'s test block):
   F1–F4 `ESC O P`…, F5–F10 / F12 `ESC [ 15 ~`…, Insert `ESC [ 2 ~`,
   modifiers as xterm (`ESC [ 1 ; 5 P`, `ESC [ 15 ; 2 ~`); F11 stays
-  gtty's maximize, Shift+Insert paste. Ctrl + keys that aren't letters
+  gtty's maximize, Shift+Insert paste. ↑ / ↓ / Delete / PageUp /
+  PageDown with modifiers (2026-12-10; `modKeyBytes`, `ESC [ 1 ; 5 A`,
+  `ESC [ 3 ; 5 ~`): programs only, a shell at its prompt gets the plain
+  key; Alt+Backspace = ESC DEL always, Alt+Enter = ESC CR where Alt is
+  Meta (`altKeyBytes`). Test: `test/keys-mod.gt`. Ctrl + keys that aren't letters
   (2026-11-25; `ctrlSymbol`): Ctrl+Space / 2 NUL, [ / 3 ESC, \\ / 4,
   ] / 5, 6, / / 7 / Ctrl+_ US, 8 DEL (their text event dropped);
   Ctrl+minus zooms only without Shift (Ctrl+_ is Emacs' undo). **Meta** (`metaOn`, `metaBytes`):
@@ -1843,8 +1895,10 @@ checking its license first; record third-party components in
 - Remote sessions, open: switching branches from the remote git chip;
   several copies at once / big-file warning; remotes without ps / lsof /
   /proc. Not yet tried against a real server (only the stand-in ssh).
-- Find, more: next / previous match (Enter / ⇧Enter) scrolling back
-  through the scrollback; today only what is on screen is highlighted.
+- Find in output older than the memory window (only in the tee file).
+- From the list of other terminals' open issues (2026-12-10): the kitty
+  keyboard protocol, emoji clusters (mode 2027, only when a program asks),
+  kitty images.
 - Running border lights ("snakes") for running jobs; maximized thin title bar.
 - More chips; folder chip: siblings, a remote folder; peek shrink
   animation, selecting text inside a peek;
