@@ -14,6 +14,7 @@ const color = @import("../core/color.zig");
 const Theme = color.Theme;
 const Gfx = @import("../render/Gfx.zig");
 const Rect = Gfx.Rect;
+const LineEdit = @import("LineEdit.zig");
 
 const Prompt = @This();
 
@@ -22,8 +23,9 @@ text: std.ArrayList(u21) = .empty,
 cursor: usize = 0,
 /// The selection's other end (`cursor` is its head); null: none.
 anchor: ?usize = null,
-/// Where the text was drawn last (`draw`), for the mouse (`posAt`).
-lay: struct { lx: f32 = 0, start: usize = 0, first: usize = 1, next: usize = 1, cell_w: f32 = 1, cell_h: f32 = 1 } = .{},
+/// Where the text was drawn last (`draw`), for the mouse (`posAt`):
+/// `widths`, the cells of the two lines.
+lay: struct { lx: f32 = 0, start: usize = 0, widths: [2]usize = .{ 1, 1 }, cell_w: f32 = 1, cell_h: f32 = 1 } = .{},
 /// A double / triple click's word / line: dragging extends by it.
 drag_unit: enum { char, word, all } = .char,
 drag_from: [2]usize = .{ 0, 0 },
@@ -104,7 +106,7 @@ fn deleteSel(p: *Prompt) bool {
 /// before it, ⌘): the selection, else what is before the cursor.
 pub fn backspace(p: *Prompt, word: bool, line: bool) void {
     if (p.deleteSel()) return;
-    p.anchor = if (line) 0 else if (word) p.wordLeftOf(p.cursor) else p.cursor -| 1;
+    p.anchor = if (line) 0 else if (word) p.wordLeftOf(p.cursor) else LineEdit.prevPos(p.text.items, p.cursor);
     _ = p.deleteSel();
 }
 
@@ -112,7 +114,7 @@ pub fn backspace(p: *Prompt, word: bool, line: bool) void {
 /// is after the cursor.
 pub fn delete(p: *Prompt, word: bool) void {
     if (p.deleteSel()) return;
-    p.anchor = if (word) p.wordRightOf(p.cursor) else @min(p.cursor + 1, p.text.items.len);
+    p.anchor = if (word) p.wordRightOf(p.cursor) else LineEdit.nextPos(p.text.items, p.cursor);
     _ = p.deleteSel();
 }
 
@@ -123,8 +125,8 @@ pub const Move = enum { left, right, word_left, word_right, home, end };
 pub fn move(p: *Prompt, m: Move, extend: bool) void {
     const sel = p.selection();
     const to: usize = switch (m) {
-        .left => if (!extend and sel != null) sel.?[0] else p.cursor -| 1,
-        .right => if (!extend and sel != null) sel.?[1] else @min(p.cursor + 1, p.text.items.len),
+        .left => if (!extend and sel != null) sel.?[0] else LineEdit.prevPos(p.text.items, p.cursor),
+        .right => if (!extend and sel != null) sel.?[1] else LineEdit.nextPos(p.text.items, p.cursor),
         .word_left => p.wordLeftOf(p.cursor),
         .word_right => p.wordRightOf(p.cursor),
         .home => 0,
@@ -178,9 +180,7 @@ pub fn posAt(p: *const Prompt, x: f32, y: f32) usize {
     const l = p.lay;
     const line: usize = if (y < p.input_r.y + l.cell_h) 0 else 1;
     const x0 = if (line == 0) l.lx else p.input_r.x;
-    const col: usize = @intFromFloat(@max(@round((x - x0) / l.cell_w), 0));
-    const i = if (line == 0) l.start + @min(col, l.first) else l.start + l.first + @min(col, l.next);
-    return @min(i, p.text.items.len);
+    return LineEdit.posAt(p.text.items, l.start, &l.widths, line, (x - x0) / l.cell_w);
 }
 
 /// A press in the input: 1 click puts the cursor there (Shift: extends
@@ -425,40 +425,28 @@ pub fn draw(p: *Prompt, gfx: *Gfx, theme: *const Theme, f: *Gfx.Face, ui: f32, i
     // Label, then the text wrapped over two lines.
     const r = p.input_r;
     const lx = gfx.text(f, r.x, r.y, info.label, info.label_color) + f.cell_w;
-    const first_cols: usize = @intFromFloat(@max(@floor((r.x + r.w - lx) / f.cell_w), 1));
-    const next_cols: usize = @intFromFloat(@max(@floor(r.w / f.cell_w), 1));
+    const widths = [2]usize{
+        @intFromFloat(@max(@floor((r.x + r.w - lx) / f.cell_w), 1)),
+        @intFromFloat(@max(@floor(r.w / f.cell_w), 1)),
+    };
 
     // Scroll so the cursor is always visible within the two lines.
-    const cap = first_cols + next_cols;
-    const start: usize = if (p.cursor + 1 > cap) p.cursor + 1 - cap else 0;
-    p.lay = .{ .lx = lx, .start = start, .first = first_cols, .next = next_cols, .cell_w = f.cell_w, .cell_h = f.cell_h };
+    const text = p.text.items;
+    const start = LineEdit.scrollStart(text, &widths, p.cursor);
+    p.lay = .{ .lx = lx, .start = start, .widths = widths, .cell_w = f.cell_w, .cell_h = f.cell_h };
     // The selection only while the prompt has the keyboard.
     const sel = if (info.cursor_visible) p.selection() else null;
 
-    var line: usize = 0;
-    var col: usize = 0;
-    var i = start;
-    var cur_x: f32 = lx;
-    var cur_y: f32 = r.y;
-    while (i <= p.text.items.len) : (i += 1) {
-        const width = if (line == 0) first_cols else next_cols;
-        if (col >= width) {
-            line += 1;
-            col = 0;
-            if (line >= 2) break;
-        }
-        const x0 = if (line == 0) lx else r.x;
-        const x = x0 + @as(f32, @floatFromInt(col)) * f.cell_w;
-        const y = r.y + @as(f32, @floatFromInt(line)) * f.cell_h;
-        if (i == p.cursor) {
-            cur_x = x;
-            cur_y = y;
-        }
-        if (i == p.text.items.len) break;
-        if (sel) |sl| if (i >= sl[0] and i < sl[1]) gfx.fill(.{ .x = x, .y = y, .w = f.cell_w, .h = f.cell_h }, theme.selection);
-        gfx.glyphAt(f, x, y, p.text.items[i], info.text_color orelse theme.prompt_fg);
-        col += 1;
+    var flow: LineEdit.Flow = .{ .s = text, .i = start, .widths = &widths };
+    while (flow.next()) |it| {
+        const x = (if (it.row == 0) lx else r.x) + @as(f32, @floatFromInt(it.col)) * f.cell_w;
+        const y = r.y + @as(f32, @floatFromInt(it.row)) * f.cell_h;
+        if (sel) |sl| if (it.at >= sl[0] and it.at < sl[1]) gfx.fill(.{ .x = x, .y = y, .w = f.cell_w * @as(f32, @floatFromInt(it.cells)), .h = f.cell_h }, theme.selection);
+        if (it.cells > 0) gfx.glyphCells(f, x, y, text[it.at], text[it.at + 1 .. it.end], it.cells, info.text_color orelse theme.prompt_fg);
     }
+    const cur = LineEdit.spotOf(text, start, &widths, p.cursor) orelse LineEdit.Spot{ .row = 0, .col = 0 };
+    const cur_x = (if (cur.row == 0) lx else r.x) + @as(f32, @floatFromInt(cur.col)) * f.cell_w;
+    const cur_y = r.y + @as(f32, @floatFromInt(cur.row)) * f.cell_h;
     if (p.text.items.len == 0) if (info.hint) |h| {
         gfx.clip(.{ .x = lx, .y = r.y, .w = r.x + r.w - lx, .h = f.cell_h });
         _ = gfx.text(f, lx + f.cell_w, r.y, h, theme.dim);
@@ -490,7 +478,7 @@ test "prompt editing: selection, words, mouse" {
     try t.expectEqual(@as(usize, 8), p.text.items.len); // "ls -la /"
     // The mouse: as drawn with the label 4 cells wide, 10 + 20 columns.
     p.input_r = .{ .x = 0, .y = 0, .w = 200, .h = 20 };
-    p.lay = .{ .lx = 40, .start = 0, .first = 10, .next = 20, .cell_w = 10, .cell_h = 10 };
+    p.lay = .{ .lx = 40, .start = 0, .widths = .{ 10, 20 }, .cell_w = 10, .cell_h = 10 };
     try t.expectEqual(@as(usize, 2), p.posAt(60, 5));
     try t.expectEqual(@as(usize, 0), p.posAt(5, 5));
     p.press(80, 5, 2, false); // a double click on "la"

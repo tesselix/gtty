@@ -20,6 +20,7 @@ const Theme = color.Theme;
 const Gfx = @import("../render/Gfx.zig");
 const Rect = Gfx.Rect;
 const Config = @import("../core/Config.zig");
+const LineEdit = @import("LineEdit.zig");
 const Ai = @import("../ai/Ai.zig");
 
 const SettingsWindow = @This();
@@ -227,11 +228,7 @@ pub fn onKey(s: *SettingsWindow, key: c.SDL_Keycode, mod: c.SDL_Keymod) void {
             c.SDLK_BACKSPACE => {
                 if (e.fresh) e.len = 0;
                 e.fresh = false;
-                // Back one UTF-8 character.
-                while (e.len > 0) {
-                    e.len -= 1;
-                    if (e.buf[e.len] & 0xC0 != 0x80) break;
-                }
+                e.len = LineEdit.lastChar(e.buf[0..e.len]);
             },
             c.SDLK_V => if (cmd) {
                 if (c.SDL_GetClipboardText()) |t| {

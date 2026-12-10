@@ -594,6 +594,15 @@ the shell. Users expect it to behave like a shell in a terminal.
   places the cursor (Shift extends), double click a word, triple all,
   drag selects; the right-click menu's Copy takes its selection. Test:
   `test/prompt-edit.gt`.
+  **Wide characters in typed text** (2026-12-10; `src/ui/LineEdit.zig`,
+  pure, unit-tested): the prompt and every field place their text through
+  `Flow` / `spotOf` / `posAt` / `scrollStart` (never count characters as
+  columns): 漢 / 😀 two cells, one that doesn't fit at the end of the
+  prompt's first line goes to the second; an accent none, drawn with and
+  (`nextPos` / `prevPos`, `lastChar` for UTF-8 buffers) moved over and
+  deleted with the character before it. One-line fields draw with
+  `Modal.drawChars` + `cursorX` (`drawField`, the find box, the Session
+  Manager's rename).
 - **Copy last input** (added 2026-10-20; right-click menu row under Copy
   last output, `Menu.edit_input`): only while a shell waits at its
   prompt after running a command (`JobWindow.lastInput`: the command line

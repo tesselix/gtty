@@ -357,7 +357,9 @@ by line.
 
 Emoji, symbols and wide characters (Chinese, Japanese, Korean) are drawn
 in full, two columns wide where the terminal expects it; copying gives
-back exactly what the program printed.
+back exactly what the program printed. The same goes for what you type in
+the gtty prompt, the find box and gtty's other text fields: a letter and
+its accent are one step for the arrows and Backspace.
 
 Word jumps and marking work in zsh and bash windows (`s`) while the shell
 waits for your input. On macOS, Ctrl ← / → switch desktops unless you

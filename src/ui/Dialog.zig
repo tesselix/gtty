@@ -431,8 +431,7 @@ pub fn click(d: *Dialog, x: f32, y: f32, m: Metrics, now: u64) Outcome {
             .text => {
                 const inner = w.ctl_r.inset(@round(6 * m.ui));
                 const fit: usize = @intFromFloat(@max(@floor(inner.w / m.cell_w), 1));
-                const at = @max(@round((x - inner.x) / m.cell_w), 0);
-                const pos = Modal.fieldFirst(&w.edit, fit) + @as(usize, @intFromFloat(at));
+                const pos = LineEdit.posAt(w.edit.chars(), Modal.fieldFirst(&w.edit, fit), &LineEdit.one_row, 0, (x - inner.x) / m.cell_w);
                 w.edit.select(pos, pos);
             },
             .checkbox => w.on = !w.on,

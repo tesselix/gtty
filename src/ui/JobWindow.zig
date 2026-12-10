@@ -45,6 +45,7 @@ const FileFx = @import("FileFx.zig");
 const sdk = @import("gtty");
 const Dialog = @import("Dialog.zig");
 const LineEdit = @import("LineEdit.zig");
+const Modal = @import("Modal.zig");
 const find = @import("find.zig");
 const cd_paste = @import("cd_paste.zig");
 const Rect = Gfx.Rect;
@@ -2189,8 +2190,8 @@ pub fn findKey(w: *JobWindow, key: c.SDL_Keycode, ctrl: bool, cmd: bool, alt: bo
 fn findPos(w: *const JobWindow, x: f32) usize {
     const e = if (w.find_text) |*e| e else return 0;
     const f = @max(w.find_cell_w, 1);
-    const col: usize = @intFromFloat(@max(@round((x - w.find_r.x - @round(5 * w.scale.ui)) / f), 0));
-    return @min(w.find_first + col, e.len);
+    const col = (x - w.find_r.x - @round(5 * w.scale.ui)) / f;
+    return LineEdit.posAt(e.chars(), @min(w.find_first, e.len), &LineEdit.one_row, 0, col);
 }
 
 /// A press in the find box: the cursor goes there (Shift: the selection
@@ -2248,19 +2249,18 @@ fn drawFind(w: *JobWindow, gfx: *Gfx, theme: *const Theme, f: *Gfx.Face) void {
     const fit: usize = @intFromFloat(@max(@floor((count_x - @round(4 * ui) - tx) / f.cell_w), 1));
     // Scrolled only as far as the cursor needs (clicks keep their place).
     var first = @min(w.find_first, e.cursor);
-    if (e.cursor > first + fit) first = e.cursor - fit;
+    var cells = LineEdit.cellsOf(q[first..e.cursor]);
+    while (cells > fit) {
+        const n = LineEdit.nextPos(q, first);
+        cells -= LineEdit.cellsOf(q[first..n]);
+        first = n;
+    }
     w.find_first = first;
     w.find_cell_w = f.cell_w;
-    const shown = q[first..@min(q.len, first + fit)];
     if (q.len == 0) _ = gfx.text(f, tx, ty, "find", theme.dim);
-    const sel = e.selection();
-    for (shown, first..) |cp, i| {
-        const x = tx + @as(f32, @floatFromInt(i - first)) * f.cell_w;
-        if (w.find_keys and i >= sel[0] and i < sel[1]) gfx.fill(.{ .x = x, .y = ty, .w = f.cell_w, .h = f.cell_h }, theme.selection);
-        gfx.glyphAt(f, x, ty, cp, theme.fg);
-    }
+    Modal.drawChars(e, gfx, f, tx, ty, first, fit, theme.fg, if (w.find_keys) theme.selection else null);
     if (w.find_keys) {
-        const cx = tx + @as(f32, @floatFromInt(e.cursor - first)) * f.cell_w;
+        const cx = Modal.cursorX(e, f, tx, first);
         gfx.caret(.{ .x = cx, .y = ty, .w = @max(@round(1.5 * ui), 1), .h = f.cell_h }, theme.cursor);
     }
 
