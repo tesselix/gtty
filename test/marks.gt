@@ -1,0 +1,17 @@
+# SPDX-FileCopyrightText: 2026 Sagi Forbes Nagar
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Combining marks and SGR values after colons:
+#   zig build run -- --script test/marks.gt
+# marks.bmp: each decomposed word looks like the composed one after it
+# (accents over the letters); Hebrew with its points; x with a line over
+# it; "curly" underlined and not italic; "orange" in orange; "plain" plain.
+/s bash
+/wait 1500
+/type printf 'cafe\xcc\x81 caf\xc3\xa9 | a\xcc\xa3\xcc\x82 \xe1\xba\xad | nin\xcc\x83o ni\xc3\xb1o | x\xcc\x84 q\xcc\x8a\n'
+/wait 300
+/type printf '\xd7\xa9\xd7\x81\xd6\xb8 \xd7\x91\xd6\xbc\xd6\xb0 \xd7\xa9\n'
+/wait 300
+/type printf '\033[4:3mcurly\033[4:0m \033[38:2::255:150:0morange\033[0m \033[58:2::1:3:7mplain\033[0m\n'
+/wait 500
+/shot marks.bmp
+/quit

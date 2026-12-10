@@ -108,6 +108,9 @@ refresh_ls: bool = true,
 /// tmux, readline) instead of the character Option types (å). Linux:
 /// Alt always does.
 option_as_meta: bool = false,
+/// Programs in a window may put text on the clipboard (OSC 52: tmux, vim,
+/// also on another machine over ssh). Reading it is never possible.
+program_copy: bool = true,
 /// The last shell window closed or exited (and no other job running):
 /// gtty quits instead of opening a new shell.
 quit_on_last_shell: bool = true,
@@ -281,6 +284,8 @@ pub fn parseLine(cfg: *Config, line_in: []const u8) void {
         if (parseBool(val)) |b| cfg.file_opener = b;
     } else if (std.mem.eql(u8, key, "option-as-meta")) {
         if (parseBool(val)) |b| cfg.option_as_meta = b;
+    } else if (std.mem.eql(u8, key, "program-copy")) {
+        if (parseBool(val)) |b| cfg.program_copy = b;
     } else if (std.mem.eql(u8, key, "refresh-ls")) {
         if (parseBool(val)) |b| cfg.refresh_ls = b;
     } else if (std.mem.eql(u8, key, "color-folders")) {
@@ -323,6 +328,7 @@ pub fn format(cfg: *const Config, w: *std.Io.Writer) !void {
     try w.print("marks = {s}\n", .{if (cfg.marks) "on" else "off"});
     try w.print("file-opener = {s}\n", .{if (cfg.file_opener) "on" else "off"});
     try w.print("color-folders = {s}\n", .{if (cfg.color_folders) "on" else "off"});
+    try w.print("program-copy = {s}\n", .{if (cfg.program_copy) "on" else "off"});
     try w.print("refresh-ls = {s}\n", .{if (cfg.refresh_ls) "on" else "off"});
     try w.print("option-as-meta = {s}\n", .{if (cfg.option_as_meta) "on" else "off"});
     try w.print("quit-on-last-shell = {s}\n", .{if (cfg.quit_on_last_shell) "on" else "off"});

@@ -228,13 +228,42 @@ Tick **sync** on one window and everything you type there is typed into
 every other window on screen as well: the same command on several
 machines or folders at once.
 
+### Old terminal annoyances, fixed
+
+Things people have been asking terminals for, for years. In gtty they
+just work:
+
+- **Resizing doesn't scramble your text.** Wrapped lines join up again
+  when the window gets wider, and long paths and addresses stay whole.
+- **Reading back while a build runs.** Scroll up and the text stays where
+  it is while new output comes in.
+- **Search everything, not just the screen.** ⌘F (Linux: Ctrl+Shift+F)
+  searches the window's whole scrollback, 65,536 lines by default, and
+  shows where you are (`3/17`).
+- **Output in your editor.** Right-click → **Open Output in Editor**
+  opens the last command's output in your `$EDITOR`.
+- **Select text in vim, tmux or htop.** Hold **Shift** and the mouse is
+  yours, even when the program uses it.
+- **Copy from a remote machine.** Text copied in tmux or Neovim over
+  ssh can land on your own clipboard (OSC 52). No program can read your
+  clipboard that way.
+- **Links you can trust.** Web addresses and the links programs print
+  (OSC 8) open with a double-click, and the status bar shows the real
+  address first.
+- **ssh without "unknown terminal type".** Nothing to install on the other
+  side: colors and full-screen programs just work.
+- **Accents and wide characters.** é, שָׁ, 漢字 and 😀 are drawn properly,
+  and copying gives back exactly what was printed.
+- **Keys that arrive.** Ctrl, Shift and Alt with the arrows, Delete, Page
+  Up / Down and the function keys reach your programs (F11 is gtty's
+  maximize). On a Mac, a setting makes Option the Meta key.
+- **An emoji picker.** ⌃⌘Space on a Mac opens the system's next to the
+  cursor; Ctrl+. on Linux starts your desktop's, if it has one.
+
 ### And also
 
 - Readable colors on any theme: unreadable colors are lightened, and
   colors can be turned off per window.
-- Emoji and wide characters (CJK) drawn in full; copy gives back exactly
-  what was printed.
-- Text reflows when you resize.
 - Paste history and folder history (`cd` back) in the right-click menu.
 
 More in the [user guide](docs/guide.md). Extensions (chips of your own,

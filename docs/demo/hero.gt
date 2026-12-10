@@ -20,16 +20,16 @@
 /glide 500 300 500
 /rclick 500 300
 /wait 600
-/glide 560 550 400
+/glide 560 665 400
 /wait 200
-/click 560 550
+/click 560 665
 /wait 1500
 /glide 300 200 500
 /rclick 300 200
 /wait 600
-/glide 360 450 400
+/glide 360 565 400
 /wait 200
-/click 360 450
+/click 360 565
 /wait 1500
 # Minimize #2 (bottom left), then bring it back from the job grid.
 /glide 520 354 500
@@ -53,12 +53,12 @@
 /click 900 500
 /wait 300
 /slow echo "
-/glide 700 390 300
-/rclick 700 390
+/glide 700 372 300
+/rclick 700 372
 /wait 600
-/glide 760 482 400
+/glide 760 474 400
 /wait 300
-/click 760 482
+/click 760 474
 /wait 400
 /slow "
 /key enter

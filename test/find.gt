@@ -7,7 +7,9 @@
 #   ZDOTDIR=$S gtty --script test/find.gt
 # Expected: find0 the empty box ("find"), find1 one letter (no highlights),
 # find2 "ap" highlighted 10 times, the command line too (count 10), find3 keys back to the shell
-# ("echo done" typed there, the highlights stay), find4 find closed.
+# ("echo done" typed there, the highlights stay). Then 2000 lines:
+# find4 Enter went up to the last match, 1777 (count 2/2, orange); find5
+# two more and one back (1777 again); find6 find closed.
 /s zsh
 /wait 1500
 /type echo apple Apricot grape; echo "snap APP"
@@ -21,12 +23,24 @@
 /text p
 /wait 300
 /shot find2.bmp
-/key enter
+/key tab
 /text echo done
 /wait 400
 /shot find3.bmp
+/key enter
+/type seq 1 2000
+/wait 800
 /key cmd+f
-/key escape
+/text 777
+/key enter
 /wait 300
 /shot find4.bmp
+/key enter
+/key enter
+/key shift+enter
+/wait 300
+/shot find5.bmp
+/key escape
+/wait 300
+/shot find6.bmp
 /quit

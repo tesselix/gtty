@@ -21,6 +21,7 @@ const builtin = @import("builtin");
 const c = @import("../c.zig").c;
 const Rgb = @import("../core/color.zig").Rgb;
 const wcwidth = @import("../core/wcwidth.zig");
+const compose = @import("../core/compose.zig").compose;
 
 pub const Rect = struct {
     x: f32 = 0,
@@ -66,7 +67,26 @@ pub const Glyph = struct {
     /// The part of the texture drawn (a color glyph is cut to its visible
     /// pixels, so every emoji fills its cells alike); null = all of it.
     src: ?c.SDL_FRect = null,
+    /// The font it came from, and how far that font moves on after it: what
+    /// a combining mark over it needs.
+    font: ?*c.TTF_Font = null,
+    adv: f32 = 0,
 };
+
+/// A combining mark's picture: `tex` is its visible pixels, (x, y) where
+/// they go from the place the mark is drawn at (the base's origin, moved
+/// on by its advance for a mark with none of its own) and the line's top.
+const Mark = struct {
+    tex: *c.SDL_Texture,
+    src: c.SDL_FRect,
+    x: f32,
+    y: f32,
+    /// The mark has no width: it is placed back over the character before.
+    back: bool,
+};
+
+/// A mark in a font: the key of `Face.marks`.
+const MarkKey = struct { font: *c.TTF_Font, cp: u21 };
 
 /// A system font for characters gtty's own font lacks: the first of
 /// `paths` that exists.
@@ -107,6 +127,7 @@ pub const Face = struct {
     cell_h: f32,
     /// Key: code point, plus 1 << 21 when an emoji glyph was asked for.
     glyphs: std.AutoHashMapUnmanaged(u32, ?Glyph) = .empty,
+    marks: std.AutoHashMapUnmanaged(MarkKey, ?Mark) = .empty,
     /// The fallback fonts at this size, opened when first needed.
     fallback: [max_fallbacks]?*c.TTF_Font = @splat(null),
     tried: [max_fallbacks]bool = @splat(false),
@@ -119,6 +140,8 @@ const Gfx = @This();
 
 gpa: std.mem.Allocator,
 renderer: *c.SDL_Renderer,
+/// The text cursor drawn last (`caret`), in pixels.
+caret_r: Rect = .{},
 faces: std.AutoHashMapUnmanaged(u16, *Face) = .empty,
 fallbacks: std.ArrayList(Fallback) = .empty,
 
@@ -172,6 +195,9 @@ pub fn deinit(g: *Gfx) void {
         var git = f.glyphs.valueIterator();
         while (git.next()) |gl| if (gl.*) |gly| c.SDL_DestroyTexture(gly.tex);
         f.glyphs.deinit(g.gpa);
+        var mit = f.marks.valueIterator();
+        while (mit.next()) |m| if (m.*) |mark| c.SDL_DestroyTexture(mark.tex);
+        f.marks.deinit(g.gpa);
         for (f.fallback) |fb| if (fb) |font| c.TTF_CloseFont(font);
         for (f.styled) |sf| if (sf) |font| c.TTF_CloseFont(font);
         c.TTF_CloseFont(f.font);
@@ -268,7 +294,43 @@ fn render(g: *Gfx, font: *c.TTF_Font, cp: u21, is_color: bool, fallback: bool) ?
     if (is_color) _ = c.SDL_SetTextureScaleMode(tex, c.SDL_SCALEMODE_LINEAR);
     const w: f32 = if (src) |r| r.w else @floatFromInt(surf.*.w);
     const h: f32 = if (src) |r| r.h else @floatFromInt(surf.*.h);
-    return .{ .tex = tex, .w = w, .h = h, .color = is_color, .fallback = fallback, .src = src };
+    var adv: c_int = 0;
+    _ = c.TTF_GetGlyphMetrics(font, cp, null, null, null, null, &adv);
+    return .{ .tex = tex, .w = w, .h = h, .color = is_color, .fallback = fallback, .src = src, .font = font, .adv = @floatFromInt(adv) };
+}
+
+/// Combining mark `cp` for a character drawn from `font` (cached): from
+/// that font, so it fits; null when the font can't draw it.
+fn markOf(g: *Gfx, f: *Face, font: *c.TTF_Font, cp: u21) ?Mark {
+    const key: MarkKey = .{ .font = font, .cp = cp };
+    if (f.marks.get(key)) |m| return m;
+    const m = g.renderMark(font, cp);
+    f.marks.put(g.gpa, key, m) catch {
+        if (m) |mk| c.SDL_DestroyTexture(mk.tex);
+        return null;
+    };
+    return m;
+}
+
+fn renderMark(g: *Gfx, font: *c.TTF_Font, cp: u21) ?Mark {
+    if (!c.TTF_FontHasGlyph(font, cp)) return null;
+    var minx: c_int = 0;
+    var maxy: c_int = 0;
+    var adv: c_int = 0;
+    if (!c.TTF_GetGlyphMetrics(font, cp, &minx, null, null, &maxy, &adv)) return null;
+    const white: c.SDL_Color = .{ .r = 255, .g = 255, .b = 255, .a = 255 };
+    const surf = c.TTF_RenderGlyph_Blended(font, cp, white) orelse return null;
+    defer c.SDL_DestroySurface(surf);
+    const src = visibleBox(surf) orelse return null;
+    const tex = c.SDL_CreateTextureFromSurface(g.renderer, surf) orelse return null;
+    _ = c.SDL_SetTextureBlendMode(tex, c.SDL_BLENDMODE_BLEND);
+    return .{
+        .tex = tex,
+        .src = src,
+        .x = @floatFromInt(minx),
+        .y = @floatFromInt(c.TTF_GetFontAscent(font) - maxy),
+        .back = adv == 0,
+    };
 }
 
 /// The box around a rendered glyph's visible pixels; null when there are
@@ -324,6 +386,13 @@ pub fn fill(g: *Gfx, r: Rect, col: Rgb) void {
     g.color(col);
     const sr = r.sdl();
     _ = c.SDL_RenderFillRect(g.renderer, &sr);
+}
+
+/// The text cursor, filled with `col`; remembered (`caret_r`), so the
+/// system's emoji picker and input methods open next to it.
+pub fn caret(g: *Gfx, r: Rect, col: Rgb) void {
+    g.fill(r, col);
+    g.caret_r = r;
 }
 
 /// `r` filled with `col` at opacity `alpha` (0 clear … 255 solid), blended
@@ -390,31 +459,42 @@ pub fn disc(g: *Gfx, cx: f32, cy: f32, r: f32, col: Rgb) void {
 }
 
 pub fn glyphAt(g: *Gfx, f: *Face, x: f32, y: f32, cp: u21, col: Rgb) void {
-    g.glyphCells(f, x, y, cp, 0, 1, col);
+    g.glyphCells(f, x, y, cp, &.{}, 1, col);
 }
 
-/// Character `cp` in `cells` cells (2 for a wide one) at (x, y); `extra`
-/// is the zero-width character that came with it (U+FE0F asks for the
-/// emoji, U+FE0E for text). A color glyph, or one too big for its cells,
-/// is scaled to fit and centered.
-pub fn glyphCells(g: *Gfx, f: *Face, x: f32, y: f32, cp: u21, extra: u21, cells: u2, col: Rgb) void {
-    g.glyphCellsStyled(f, x, y, cp, extra, cells, col, 0);
+/// Character `cp` in `cells` cells (2 for a wide one) at (x, y); `marks`
+/// are the zero-width characters that came with it: accents and vowel
+/// points are drawn over it, U+FE0F asks for the emoji, U+FE0E for text.
+/// A color glyph, or one too big for its cells, is scaled to fit and
+/// centered.
+pub fn glyphCells(g: *Gfx, f: *Face, x: f32, y: f32, cp: u21, marks: []const u21, cells: u2, col: Rgb) void {
+    g.glyphCellsStyled(f, x, y, cp, marks, cells, col, 0);
 }
 
 /// `glyphCells` in a style (bold / italic, `style`).
-pub fn glyphCellsStyled(g: *Gfx, f: *Face, x: f32, y: f32, cp: u21, extra: u21, cells: u2, col: Rgb, st: Style) void {
+pub fn glyphCellsStyled(g: *Gfx, f: *Face, x: f32, y: f32, cp_in: u21, marks_in: []const u21, cells: u2, col: Rgb, st: Style) void {
+    var cp = cp_in;
+    var marks = marks_in;
     if (cp == ' ' or cp == 0) return;
     if (boxLines(cp)) |arms| return g.drawBox(f, x, y, arms, col);
-    const emoji = (cells == 2 or extra == 0xfe0f) and extra != 0xfe0e;
+    const emoji = (cells == 2 or std.mem.indexOfScalar(u21, marks, 0xfe0f) != null) and std.mem.indexOfScalar(u21, marks, 0xfe0e) == null;
+    // An accent the font has the whole character for (é): that one.
+    while (marks.len > 0) : (marks = marks[1..]) {
+        const whole = compose(cp, marks[0]) orelse break;
+        if (!c.TTF_FontHasGlyph(f.font, whole)) break;
+        cp = whole;
+    }
     const gl = g.glyph(f, cp, emoji, st) orelse return;
     const box_w = f.cell_w * @as(f32, @floatFromInt(@max(cells, 1)));
     var w = gl.w;
     var h = gl.h;
     var dx: f32 = 0;
     var dy: f32 = 0;
+    var scale: f32 = 1;
     if (gl.color or gl.fallback) {
         // An emoji fills its cells with a small margin.
         const k = if (gl.color) @min(box_w / w, f.cell_h / h) * 0.9 else @min(box_w / w, f.cell_h / h, 1);
+        scale = k;
         w *= k;
         h *= k;
         dx = (box_w - w) / 2;
@@ -427,6 +507,25 @@ pub fn glyphCellsStyled(g: *Gfx, f: *Face, x: f32, y: f32, cp: u21, extra: u21, 
     }
     const dst: c.SDL_FRect = .{ .x = @round(x + dx), .y = @round(y + dy), .w = w, .h = h };
     _ = c.SDL_RenderTexture(g.renderer, gl.tex, if (gl.src) |*r| r else null, &dst);
+    if (gl.color) return;
+    const font = gl.font orelse return;
+    for (marks) |m| {
+        if (!drawnMark(m)) continue;
+        const mk = g.markOf(f, font, m) orelse continue;
+        _ = c.SDL_SetTextureColorMod(mk.tex, col.r, col.g, col.b);
+        const at = mk.x + (if (mk.back) gl.adv else 0);
+        const md: c.SDL_FRect = .{ .x = @round(x + dx + at * scale), .y = @round(y + dy + mk.y * scale), .w = mk.src.w * scale, .h = mk.src.h * scale };
+        _ = c.SDL_RenderTexture(g.renderer, mk.tex, &mk.src, &md);
+    }
+}
+
+/// A zero-width character with a picture of its own: not the joiners,
+/// direction marks, selectors, tags and Hangul parts.
+fn drawnMark(cp: u21) bool {
+    return switch (cp) {
+        0x1160...0x11ff, 0x200b...0x200f, 0x202a...0x202e, 0x2060...0x206f, 0xfe00...0xfe0f, 0xfeff, 0xe0000...0xe0fff => false,
+        else => true,
+    };
 }
 
 /// Box-drawing lines (U+2500…): the arms from the cell's center, left,
@@ -520,7 +619,18 @@ pub fn text(g: *Gfx, f: *Face, x: f32, y: f32, s: []const u8, col: Rgb) f32 {
     while (it.nextCodepoint()) |cp| {
         const w = wcwidth.width(cp);
         if (w == 0) continue;
-        g.glyphCells(f, cx, y, cp, 0, w, col);
+        var marks: [8]u21 = undefined;
+        var n: usize = 0;
+        while (n < marks.len) : (n += 1) {
+            const at = it.i;
+            const m = it.nextCodepoint() orelse break;
+            if (wcwidth.width(m) != 0) {
+                it.i = at; // the next character
+                break;
+            }
+            marks[n] = m;
+        }
+        g.glyphCells(f, cx, y, cp, marks[0..n], w, col);
         cx += f.cell_w * @as(f32, @floatFromInt(w));
     }
     return cx;

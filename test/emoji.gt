@@ -1,0 +1,27 @@
+# SPDX-FileCopyrightText: 2026 Sagi Forbes Nagar
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# The emoji picker (run with GTTY_SHOW_DRY=1: only says it would open).
+# macOS: ⌃⌘Space; Linux: Ctrl+. (change the /key lines there).
+/s sh
+/wait 1500
+/key ctrl+cmd+space
+/shot emoji-1-key.bmp
+# The right-click menu: Emoji & Symbols… under Paste, with its key.
+/rclick 300 300
+/wait 300
+/shot emoji-2-menu.bmp
+/key escape
+# From the prompt's menu the keyboard goes to the prompt.
+/rclick 300 675
+/wait 300
+/click 360 628
+/wait 300
+/shot emoji-3-prompt.bmp
+# A finished job takes no text: the row is dimmed.
+/run true
+/wait 800
+/rclick 300 300
+/wait 300
+/shot emoji-4-finished.bmp
+/quit

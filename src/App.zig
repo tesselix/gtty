@@ -31,6 +31,7 @@ const cd_paste = @import("ui/cd_paste.zig");
 const SettingsWindow = @import("ui/SettingsWindow.zig");
 const Config = @import("core/Config.zig");
 const FileOpener = @import("ui/FileOpener.zig");
+const web_link = @import("core/web_link.zig");
 const FileFx = @import("ui/FileFx.zig");
 const Modal = @import("ui/Modal.zig");
 const EnvTrace = @import("core/EnvTrace.zig");
@@ -163,6 +164,10 @@ ext_log: ?ExtLog = null,
 hooks: bool = false,
 scale: JobWindow.Scale = .{},
 density: f32 = 1,
+/// The text cursor's place as last told to the system (`updateTextArea`).
+text_area: Rect = .{},
+/// Open the emoji picker once the next frame is drawn (`openEmoji`).
+want_emoji: bool = false,
 width_px: f32 = 0,
 height_px: f32 = 0,
 desktop_r: Rect = .{},
@@ -340,11 +345,16 @@ menubar_btns: [Menu.bar_titles.len]Rect = [_]Rect{.{}} ** Menu.bar_titles.len,
 over_menubar_btn: ?usize = null,
 /// Where the mouse is (window pixels), null when outside gtty's window.
 mouse: ?[2]f32 = null,
+/// The address the web link's menu is about, and the files Open Output in
+/// Editor wrote so far.
+menu_link: [web_link.max]u8 = undefined,
+menu_link_len: usize = 0,
+output_files: u32 = 0,
 /// A left press on an outlined file name, waiting to see what it becomes:
 /// released → a plain click; moved after FileOpener.hold_ms (the outline
 /// turned solid) → the file is dragged out; moved sooner → a text
-/// selection from the press.
-file_press: ?struct { window: ids_mod.Id, x: f32, y: f32, ms: u64, icon: bool = false } = null,
+/// selection from the press. `web`: on a web link (released → copied).
+file_press: ?struct { window: ids_mod.Id, x: f32, y: f32, ms: u64, icon: bool = false, web: bool = false } = null,
 /// Files from another app being dragged over gtty's window (SDL drop
 /// events): the paths so far; on the drop they are copied into the folder
 /// under the mouse (`dropTarget`). `drop_inside`: gtty's own drag (a
@@ -734,17 +744,24 @@ pub fn run(app: *App) void {
                 w.out.scrollTo(w.out.maxScroll());
                 app.dirty = true;
             }
+            if (w.out.takeClip()) |t| app.programCopy(w, t);
             // The text changed (output, scrolling, resize): the file
             // opener's outline went; look again under the mouse.
             if (w.textChanged()) {
                 app.dirty = true;
                 if (app.hover_src == w.uid) rehover = true;
             }
+            if (w.findRefresh()) app.dirty = true;
             if (w.tick(&app.gfx, c.SDL_GetTicks())) app.dirty = true;
             app.fireChipEvents(w);
             // The focused job ended: hand the keyboard back to the prompt.
             if (was_running and !w.running()) {
                 if (app.focus == i) app.clearFocus();
+                // The editor of Open Output in Editor is done.
+                if (w.close_done and w.proc.exit_code == 0 and (w.out.fed == 0 or w.out.had_alt) and n_exited < exited.len) {
+                    exited[n_exited] = w.uid;
+                    n_exited += 1;
+                }
                 // A shell window closed: its config may have changed.
                 if (w.kind == .shell) app.shell_names.refresh(userShell(), &app.reaper);
                 // A shell that ended by itself (`exit`, a crash; not killed
@@ -757,7 +774,12 @@ pub fn run(app: *App) void {
                 app.relayoutAnimated(); // borders, title-bar buttons change
             }
         }
-        for (exited[0..n_exited]) |uid| if (app.jobByUid(uid)) |w| if (app.indexOfWindow(w)) |i| app.closeWindow(i);
+        for (exited[0..n_exited]) |uid| if (app.jobByUid(uid)) |w| if (app.indexOfWindow(w)) |i| {
+            // Its editor had the keyboard: back to the window it was about.
+            const from = if (app.focus == null) w.from else null;
+            app.closeWindow(i);
+            if (from) |f| if (app.jobByUid(f)) |fw| if (fw.running()) if (app.indexOfWindow(fw)) |k| app.setFocus(k);
+        };
         // The text under the mouse may be different now.
         if (rehover) app.sendHover();
         app.reaper.tick();
@@ -806,12 +828,14 @@ pub fn run(app: *App) void {
         app.tickPrompt();
         app.ensureShell();
         app.chips.pump();
+        app.takeEmoji();
         if (app.rec) |r| if (c.SDL_GetTicks() >= r.next) {
             app.dirty = true;
         };
         if (app.dirty) {
             app.render();
             app.dirty = false;
+            if (app.want_emoji) app.showEmoji();
         }
     }
 }
@@ -2213,11 +2237,12 @@ fn openMenu(app: *App, x: f32, y: f32) bool {
         if (w.kind == .shell) env = app.envShell(w);
         job = w;
     }
+    const takes_text = paste_ok;
     const history_ok = paste_ok and app.paste_history.items.len > 0;
     // Paste: files copied last open the paste menu (name, path or the
     // files); else text into the job / the prompt.
     paste_ok = if (app.file_clip.items.len > 0) true else paste_ok and c.SDL_HasClipboardText();
-    app.popMenu(Menu.edit(target, .{ x, y }, copy_ok, output, input, paste_ok, history_ok, folders, folder, env));
+    app.popMenu(Menu.edit(target, .{ x, y }, copy_ok, output, input, paste_ok, history_ok, folders, folder, env, takes_text and c.gtty_emoji_supported()));
     return true;
 }
 
@@ -2504,6 +2529,14 @@ fn menuRowPick(app: *App, row: usize) void {
                 } else if (job) |w| {
                     if (w.running()) app.pasteInto(w);
                 } else app.pasteInto(null),
+                // The picked emoji is typed where the keyboard is.
+                Menu.edit_emoji => {
+                    if (job == null) {
+                        app.clearFocus();
+                        app.setPromptCollapsed(false);
+                    }
+                    app.openEmoji();
+                },
                 // The title-bar copy: the last command's output (or all), with
                 // its flash.
                 Menu.edit_output => if (job) |w| app.copyJob(w),
@@ -2517,6 +2550,7 @@ fn menuRowPick(app: *App, row: usize) void {
                 Menu.edit_folder_open => if (job) |w| app.openFolder(w),
                 Menu.edit_folder_info => if (job) |w| app.folderInfo(w),
                 Menu.edit_env => if (job) |w| app.openEnvView(w),
+                Menu.edit_output_open => if (job) |w| app.openOutput(w),
                 Menu.edit_folders => {
                     // The row itself opens its submenu too (it does nothing else).
                     app.menu = m;
@@ -2540,6 +2574,18 @@ fn menuRowPick(app: *App, row: usize) void {
         .peek_items => |pi| {
             app.peekItemPick(pi.uid, pi.chip, row);
             app.closeMenu();
+        },
+        .link => |uid| {
+            app.closeMenu();
+            const w = app.jobByUid(uid) orelse return;
+            const url = app.menu_link[0..app.menu_link_len];
+            switch (m.codes[row]) {
+                Menu.edit_output => app.copyJob(w),
+                Menu.edit_input => if (w.lastInput()) |text| app.toClipboard(w, text),
+                Menu.link_open => app.openLink(url),
+                Menu.link_copy => app.copyNames(@as([]const []const u8, &.{url}), w, app.menu_range, true),
+                else => {},
+            }
         },
         .folder_chip => |uid| {
             app.closeMenu();
@@ -2707,6 +2753,68 @@ fn chipKey(key: c.SDL_Keycode, mod: c.SDL_Keymod) ?u8 {
     };
 }
 
+/// ⌃⌘Space on macOS (the system's), Ctrl+. elsewhere (GTK's).
+fn emojiKeyPressed(key: c.SDL_Keycode, mod: c.SDL_Keymod) bool {
+    const cmd = mod & c.SDL_KMOD_GUI != 0;
+    const ctrl = mod & c.SDL_KMOD_CTRL != 0;
+    if (mod & (c.SDL_KMOD_ALT | c.SDL_KMOD_SHIFT) != 0 or !ctrl) return false;
+    return if (builtin.os.tag == .macos) key == c.SDLK_SPACE and cmd else key == c.SDLK_PERIOD and !cmd;
+}
+
+/// Open the system's emoji picker. macOS: at the text cursor, the pick
+/// comes as typed text (`onText`). Linux: a picker that copies.
+/// `GTTY_SHOW_DRY=1`: only says so.
+fn openEmoji(app: *App) void {
+    app.dirty = true;
+    app.drop_text = false;
+    if (c.getenv("GTTY_SHOW_DRY") != null) return app.say("would open the emoji picker", app.theme.dim);
+    if (!c.gtty_emoji_supported()) {
+        beep.beep();
+        return app.say("no emoji picker found (GNOME Characters, KDE's plasma-emojier, Emote, Smile or IBus)", app.theme.stderr_accent);
+    }
+    app.want_emoji = true;
+}
+
+/// The frame with the text cursor at its place is drawn: the picker opens
+/// next to it.
+fn showEmoji(app: *App) void {
+    app.want_emoji = false;
+    app.dirty = true;
+    const mac = builtin.os.tag == .macos;
+    const r = app.text_area;
+    const d = app.density;
+    if (c.gtty_emoji_open(app.window, r.x / d, r.y / d, r.w / d, r.h / d) != 0) {
+        beep.beep();
+        return app.say("the emoji picker didn't start", app.theme.stderr_accent);
+    }
+    if (!mac) app.say("pick an emoji there (it is copied), then paste it here: " ++ Menu.edit_keys[1], app.theme.dim);
+}
+
+/// What was picked in the emoji picker (macOS) is typed.
+fn takeEmoji(app: *App) void {
+    var buf: [256]u8 = undefined;
+    const n = c.gtty_emoji_take(&buf, buf.len);
+    if (n == 0) return;
+    trace.bytes("emoji", 0, buf[0..n]);
+    app.onText(buf[0..n]);
+}
+
+/// Tell the system where the text cursor is (window points), for the emoji
+/// picker and input methods' candidate windows.
+fn updateTextArea(app: *App) void {
+    const r = app.gfx.caret_r;
+    if (r.h <= 0 or std.meta.eql(r, app.text_area)) return;
+    app.text_area = r;
+    const d = app.density;
+    const ir: c.SDL_Rect = .{
+        .x = @intFromFloat(@round(r.x / d)),
+        .y = @intFromFloat(@round(r.y / d)),
+        .w = @intFromFloat(@max(@round(r.w / d), 1)),
+        .h = @intFromFloat(@round(r.h / d)),
+    };
+    _ = c.SDL_SetTextInputArea(app.window, &ir, 0);
+}
+
 /// ⌘F on macOS, Ctrl+Shift+F elsewhere (Ctrl+F alone is the job's).
 fn findKeyPressed(key: c.SDL_Keycode, mod: c.SDL_Keymod) bool {
     if (key != c.SDLK_F or mod & c.SDL_KMOD_ALT != 0) return false;
@@ -2748,8 +2856,9 @@ fn dropFindKeys(app: *App) void {
     for (app.jobs.items) |w| w.find_keys = false;
 }
 
-/// A key while the find box has the keyboard: Esc closes find, Enter /
-/// Tab leave the box (the highlights stay), paste and ⌘A / Ctrl+Shift+A
+/// A key while the find box has the keyboard: Esc closes find, Enter or ↑
+/// goes to the match above, ⇧Enter or ↓ to the one below (all the text in
+/// memory), Tab leaves the box (the highlights stay), paste and ⌘A / Ctrl+Shift+A
 /// work in the box, editing keys edit it. Other ⌘ keys (and Ctrl+Shift
 /// ones on Linux) are gtty's as usual, Ctrl+Tab moves on; the rest is
 /// dropped (nothing reaches the job). True when handled.
@@ -2758,7 +2867,11 @@ fn findBoxKey(app: *App, w: *JobWindow, key: c.SDL_Keycode, ctrl: bool, cmd: boo
     const box_cmd = cmd or (ctrl and shift); // ⌘V, Ctrl+Shift+V, …
     switch (key) {
         c.SDLK_ESCAPE => w.closeFind(&app.gfx),
-        c.SDLK_RETURN, c.SDLK_KP_ENTER => w.find_keys = false,
+        c.SDLK_RETURN, c.SDLK_KP_ENTER, c.SDLK_UP, c.SDLK_DOWN => {
+            const older = if (key == c.SDLK_UP) true else if (key == c.SDLK_DOWN) false else !shift;
+            _ = w.findRefresh(); // typed just now
+            if (!w.findStep(older)) beep.beep();
+        },
         c.SDLK_TAB => {
             w.find_keys = false;
             return ctrl; // Ctrl+Tab: on to the next window
@@ -2969,7 +3082,7 @@ fn applyChange(app: *App, ch: SettingsWindow.Change) void {
         .file_opener => app.setFileOpener(app.cfg.file_opener),
         .color_folders => app.setColorFolders(app.cfg.color_folders),
         .refresh_ls => JobWindow.refresh_ls = app.cfg.refresh_ls,
-        .option_as_meta => {}, // read at each key
+        .option_as_meta, .program_copy => {}, // read when used
         .quit_on_last_shell => app.quit_on_last_shell = app.cfg.quit_on_last_shell,
         .check_updates => {}, // read at the next start
         .command => {}, // at the next start
@@ -5464,6 +5577,12 @@ fn onKey(app: *App, key: c.SDL_Keycode, mod: c.SDL_Keymod) void {
         app.about_visible = false;
         return;
     }
+    // The emoji picker: what it picks is typed text, so it goes wherever
+    // typing goes now (a modal's field, the find box, a job, the prompt …).
+    if (emojiKeyPressed(key, mod)) {
+        app.closeMenu();
+        return app.openEmoji();
+    }
     // A modal takes every key (Enter, Esc, ←/→/Tab, its field's editing
     // keys and paste; the rest does nothing).
     if (app.modal) |*m| {
@@ -5615,6 +5734,17 @@ fn onKey(app: *App, key: c.SDL_Keycode, mod: c.SDL_Keymod) void {
             w.typeBytes(bytes);
             return;
         }
+        // ⌥⌫ erases a word everywhere (zsh, bash, …); Alt+Enter is Meta.
+        if (alt and !ctrl) if (altKeyBytes(key, app.metaOn())) |bytes| {
+            w.typeBytes(bytes);
+            return;
+        };
+        // ↑ / ↓ and the like with modifiers are the program's; a shell at
+        // its prompt takes the plain keys (it would print `;5A`).
+        if (!w.atPrompt()) if (modKeyBytes(key, shift, alt, ctrl, w.out.alt != null, &kbuf)) |bytes| {
+            w.typeBytes(bytes);
+            return;
+        };
         if (jobKeyBytes(key, ctrl, shift, w.out.app_cursor, w.out.alt != null)) |bytes| {
             // Ctrl+Space and the like may also come as text (" "): only the
             // control byte goes (Ctrl+letters never did).
@@ -5804,6 +5934,47 @@ test "Ctrl with keys that aren't letters, as xterm sends them" {
     try t.expect(jobKeyBytes(c.SDLK_SPACE, false, false, false, true) == null); // plain: text
 }
 
+/// Alt + Backspace: ESC DEL (erase a word), whatever ⌥ is set to: it types
+/// no character. Alt + Enter: ESC CR, only where Alt is Meta (`meta`).
+fn altKeyBytes(key: c.SDL_Keycode, meta: bool) ?[]const u8 {
+    return switch (key) {
+        c.SDLK_BACKSPACE => "\x1b\x7f",
+        c.SDLK_RETURN, c.SDLK_KP_ENTER => if (meta) "\x1b\r" else null,
+        else => null,
+    };
+}
+
+/// ↑ / ↓, Delete, PageUp / PageDown with Shift / Alt / Ctrl, as xterm
+/// sends them (`ESC [ 1 ; 5 A`, `ESC [ 3 ; 2 ~`); ← / → / Home / End go
+/// through `editKey`. Null without a modifier. `full_screen` as in
+/// `jobKeyBytes`.
+fn modKeyBytes(key: c.SDL_Keycode, shift: bool, alt: bool, ctrl: bool, full_screen: bool, buf: *[16]u8) ?[]const u8 {
+    if (!shift and !alt and !ctrl) return null;
+    const m: u8 = 1 + @as(u8, @intFromBool(shift)) + 2 * @as(u8, @intFromBool(alt)) + 4 * @as(u8, @intFromBool(ctrl));
+    return switch (key) {
+        c.SDLK_UP => std.fmt.bufPrint(buf, "\x1b[1;{d}A", .{m}) catch null,
+        c.SDLK_DOWN => std.fmt.bufPrint(buf, "\x1b[1;{d}B", .{m}) catch null,
+        c.SDLK_DELETE => std.fmt.bufPrint(buf, "\x1b[3;{d}~", .{m}) catch null,
+        c.SDLK_PAGEUP => if (full_screen) std.fmt.bufPrint(buf, "\x1b[5;{d}~", .{m}) catch null else null,
+        c.SDLK_PAGEDOWN => if (full_screen) std.fmt.bufPrint(buf, "\x1b[6;{d}~", .{m}) catch null else null,
+        else => null,
+    };
+}
+
+test "arrows and editing keys with modifiers" {
+    const t = std.testing;
+    var buf: [16]u8 = undefined;
+    try t.expectEqualStrings("\x1b[1;5A", modKeyBytes(c.SDLK_UP, false, false, true, false, &buf).?);
+    try t.expectEqualStrings("\x1b[1;2B", modKeyBytes(c.SDLK_DOWN, true, false, false, false, &buf).?);
+    try t.expectEqualStrings("\x1b[3;5~", modKeyBytes(c.SDLK_DELETE, false, false, true, false, &buf).?);
+    try t.expectEqualStrings("\x1b[6;3~", modKeyBytes(c.SDLK_PAGEDOWN, false, true, false, true, &buf).?);
+    try t.expect(modKeyBytes(c.SDLK_PAGEUP, true, false, false, false, &buf) == null); // gtty's scrolling
+    try t.expect(modKeyBytes(c.SDLK_UP, false, false, false, true, &buf) == null); // plain
+    try t.expectEqualStrings("\x1b\x7f", altKeyBytes(c.SDLK_BACKSPACE, false).?);
+    try t.expectEqualStrings("\x1b\r", altKeyBytes(c.SDLK_RETURN, true).?);
+    try t.expect(altKeyBytes(c.SDLK_RETURN, false) == null);
+}
+
 test "function keys as xterm sends them" {
     var buf: [16]u8 = undefined;
     try std.testing.expectEqualStrings("\x1bOP", fnKeyBytes(c.SDLK_F1, false, false, false, &buf).?);
@@ -5976,6 +6147,17 @@ fn onClick(app: *App, x: f32, y: f32, button: u8, clicks: u8) void {
         app.mouse = .{ x, y };
         app.sendHover();
         const w = app.jobs.items[i];
+        // A web link: a double click, or ⌘-click (Ctrl-click), opens it; a
+        // single press waits: a click copies it, moving selects text.
+        if (w.webAt(x, y)) |l| {
+            if (clicks == 2 or (sel_mod and clicks == 1)) return app.openLink(l.url());
+            if (clicks == 1) {
+                app.clearFileSel();
+                app.setFocus(i);
+                app.file_press = .{ .window = w.uid, .x = x, .y = y, .ms = c.SDL_GetTicks(), .web = true };
+                return;
+            }
+        }
         // ⌘-click (Ctrl-click) on a name: select it (or not) for the file
         // actions; a plain click drops the selection.
         if (sel_mod and FileOpener.enabled) if (w.fileMarkAt(x, y)) |m| if (!m.remote) {
@@ -6023,6 +6205,7 @@ fn onClick(app: *App, x: f32, y: f32, button: u8, clicks: u8) void {
     if (button == c.SDL_BUTTON_RIGHT) {
         app.mouse = .{ x, y };
         app.sendHover();
+        if (app.openLinkMenu(x, y)) return;
         if (app.openFileMenu(x, y)) return;
         if (app.openChipMenu(x, y)) return;
         if (app.openMenu(x, y)) return;
@@ -6142,7 +6325,12 @@ fn onMouseUp(app: *App, x: f32, y: f32, button: u8) void {
         } else if (app.jobByUid(p.window)) |w| {
             w.opener.held = false;
             w.mouseDown(p.x, p.y, 1);
-            if (!w.mouseUp()) if (w.fileMarkAt(p.x, p.y)) |m| {
+            const done = w.mouseUp();
+            if (p.web) {
+                if (!done) if (w.webAt(p.x, p.y)) |l| {
+                    if (!w.insertLink(l)) app.copyNames(@as([]const []const u8, &.{l.url()}), w, l.range, true);
+                };
+            } else if (!done) if (w.fileMarkAt(p.x, p.y)) |m| {
                 if (!w.insertName(m)) {
                     // The text is copied as shown (a path stays a path);
                     // the file is the icon's, its name / path the menu's.
@@ -6321,7 +6509,7 @@ fn arrowInOtherWindow(app: *App, ev: *const c.SDL_Event) void {
 /// Pointer: a hand over an outlined file name or a title-bar action, the
 /// text beam over text, else the arrow.
 fn updateCursor(app: *App) void {
-    const marked = if (app.hoverWindow()) |w| w.opener.mark != null else false;
+    const marked = if (app.hoverWindow()) |w| w.opener.mark != null or w.web != null else false;
     // A title-bar action that can be clicked: the hand, as on a link.
     const on_action = for (app.jobs.items) |w| {
         if (w.overAction()) break true;
@@ -6962,6 +7150,11 @@ fn helpLine(app: *App, buf: []u8) []const u8 {
         };
     }
     if (app.hoverWindow()) |w| {
+        if (w.web) |*l| {
+            // The address first: a program can give a link any text.
+            var ubuf: [400]u8 = undefined;
+            return std.fmt.bufPrint(buf, "{s}  ·  double-click: open it  ·  click: copy it  ·  right-click: more", .{Menu.oneLine(&ubuf, l.url(), 70)}) catch "";
+        }
         const h = w.opener.help(buf);
         if (h.len > 0) return h;
     }
@@ -6985,15 +7178,21 @@ fn sendHover(app: *App) void {
     const w = app.jobs.items[i];
     if (app.hover_src) |src| if (src != w.uid) app.sendLeave();
     app.hover_src = w.uid;
-    if (w.fileHover(pt[0], pt[1])) app.dirty = true;
+    const was_web = w.web != null;
+    if (FileOpener.enabled and w.webHover(pt[0], pt[1])) {
+        if (w.opener.leave() or !was_web) app.dirty = true;
+        return;
+    }
+    if (w.fileHover(pt[0], pt[1]) or was_web) app.dirty = true;
 }
 
 fn sendLeave(app: *App) void {
     const w = app.hoverWindow();
     app.hover_src = null;
-    if (w) |hw| if (hw.opener.leave()) {
-        app.dirty = true;
-    };
+    if (w) |hw| {
+        if (hw.opener.leave() or hw.web != null) app.dirty = true;
+        hw.web = null;
+    }
     app.updateCursor();
 }
 
@@ -8015,6 +8214,81 @@ fn filePasteKey(app: *App) bool {
     return true;
 }
 
+/// Open a web link with the system's browser.
+fn openLink(app: *App, url: []const u8) void {
+    var ubuf: [400]u8 = undefined;
+    const short = Menu.oneLine(&ubuf, url, 70);
+    if (c.getenv("GTTY_SHOW_DRY") != null) return app.sayFmt("would open {s}", .{short}, app.theme.dim);
+    const z = app.gpa.dupeZ(u8, url) catch return;
+    defer app.gpa.free(z);
+    if (!web_link.isWeb(url) or !c.SDL_OpenURL(z.ptr)) {
+        beep.beep();
+        return app.sayFmt("could not open {s}", .{short}, app.theme.stderr_accent);
+    }
+    app.sayFmt("opened {s}", .{short}, app.theme.dim);
+}
+
+/// Right click on a web link: the window's copies (as in its own menu),
+/// then Open Link / Copy Link. False: not on one.
+fn openLinkMenu(app: *App, x: f32, y: f32) bool {
+    const i = app.textWindowAt(x, y) orelse return false;
+    const w = app.jobs.items[i];
+    const l = w.webAt(x, y) orelse return false;
+    app.closeMenu();
+    app.menu_link_len = l.len;
+    @memcpy(app.menu_link[0..l.len], l.url());
+    app.menu_range = l.range;
+    var menu: Menu = .{ .purpose = .{ .link = w.uid }, .at = .{ x, y } };
+    menu.addCode(.{ .label = if (w.copiesLast()) "Copy last output" else "Copy all output" }, Menu.edit_output);
+    if (w.lastInput() != null) menu.addCode(.{ .label = "Copy last input" }, Menu.edit_input);
+    menu.addCode(Menu.separator, -1);
+    menu.addCode(.{ .label = "Open Link" }, Menu.link_open);
+    menu.addCode(.{ .label = "Copy Link" }, Menu.link_copy);
+    app.popMenu(menu);
+    return true;
+}
+
+/// A program in window `w` copied `text` (OSC 52; taken over here): on the
+/// clipboard and the paste history, said in the status bar, since nothing
+/// else shows it.
+fn programCopy(app: *App, w: *JobWindow, text: []u8) void {
+    defer app.gpa.free(text);
+    if (!app.cfg.program_copy) return;
+    const z = app.gpa.dupeZ(u8, text) catch return;
+    defer app.gpa.free(z);
+    app.pushPasteHistory(text);
+    _ = c.SDL_SetClipboardText(z.ptr);
+    var tbuf: [200]u8 = undefined;
+    app.sayFmt("#{d}: its program copied {s}", .{ w.serial, Menu.oneLine(&tbuf, text, 40) }, app.theme.ok);
+}
+
+/// Open Output in Editor: what the title-bar copy takes (a shell: its last
+/// command's output), in a file under gtty's temp folder, opened with the
+/// user's `$VISUAL` / `$EDITOR` (none: less) in a window of its own, which
+/// closes with the editor.
+fn openOutput(app: *App, w: *JobWindow) void {
+    const dir = if (app.tmp) |d| d.path else return;
+    const text = w.copyText(app.gpa) catch return app.say("could not read the output", app.theme.stderr_accent);
+    defer app.gpa.free(text);
+    if (text.len == 0) return app.say("no output yet", app.theme.dim);
+    var pbuf: [4096]u8 = undefined;
+    app.output_files += 1;
+    const path = std.fmt.bufPrintSentinel(&pbuf, "{s}/output-{d}-{d}.txt", .{ dir, w.serial, app.output_files }, 0) catch return;
+    writeFileZ2(path, text, "\n") catch return app.say("could not write the output's file", app.theme.stderr_accent);
+    // The shell's config sets the editor, so it is loaded; a shell with
+    // another syntax (fish, …) is left out.
+    const shell = userShell();
+    const base = std.fs.path.basename(shell);
+    const zsh = std.mem.eql(u8, base, "zsh");
+    const own = zsh or std.mem.eql(u8, base, "bash") or std.mem.eql(u8, base, "ksh");
+    const cmd = if (zsh) "${=${VISUAL:-${EDITOR:-less}}} \"$1\"" else "${VISUAL:-${EDITOR:-less}} \"$1\"";
+    const argv = [_][]const u8{ if (own) shell else "/bin/sh", "-i", "-c", cmd, "gtty", path };
+    const plain = [_][]const u8{ "/bin/sh", "-c", cmd, "gtty", path };
+    var tbuf: [64]u8 = undefined;
+    const title = std.fmt.bufPrint(&tbuf, "output of #{d}", .{w.serial}) catch "output";
+    app.openJob(.{ .kind = .command, .title = title, .argv = if (own) &argv else &plain, .close_done = true, .from = w.uid });
+}
+
 /// Right click on an outlined local name: the file menu (for the
 /// selection when the name is in it). False: not on such a name.
 fn openFileMenu(app: *App, x: f32, y: f32) bool {
@@ -8863,7 +9137,7 @@ fn render(app: *App) void {
     if (peek_keys) {
         label = if (app.peek.?.filterDesc() != null) "typing goes to the filter — Enter picks — Esc closes it" else "↑ ↓ and Enter pick — Esc closes it";
     } else if (find_w) |w| {
-        label = std.fmt.bufPrint(&label_buf, "typing goes to find in #{d} — Enter: done, Esc closes it", .{w.serial}) catch "›";
+        label = std.fmt.bufPrint(&label_buf, "typing goes to find in #{d} — Enter: up, ⇧Enter: down, Esc closes it", .{w.serial}) catch "›";
     } else if (job) |w| {
         label = std.fmt.bufPrint(&label_buf, "typing goes to #{d} — click here or Ctrl+Tab for the gtty prompt", .{w.serial}) catch "›";
     }
@@ -8902,7 +9176,7 @@ fn render(app: *App) void {
                 .prompt => true,
                 .job => |uid| app.jobByUid(uid) != null,
             },
-            .folder_history, .files, .folder_chip => |uid| app.jobByUid(uid) != null,
+            .folder_history, .files, .link, .folder_chip => |uid| app.jobByUid(uid) != null,
             .peek_items => |pi| app.jobByUid(pi.uid) != null,
             .open_with, .bar => true,
         };
@@ -8942,6 +9216,7 @@ fn render(app: *App) void {
         app.pending_shot = null;
     }
     _ = c.SDL_RenderPresent(app.renderer);
+    app.updateTextArea();
 }
 
 /// What the About box and `gtty --version` say.

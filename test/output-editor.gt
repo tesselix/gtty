@@ -1,0 +1,21 @@
+# SPDX-FileCopyrightText: 2026 Sagi Forbes Nagar
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Open Output in Editor (the right-click menu of a job window):
+#   EDITOR=vim zig build run -- --script test/output-editor.gt
+# output-editor-1: a second window, "output of #1": vim with the lines 1 to
+# 30 (the last command's output only). output-editor-2: after :q! that
+# window is gone and the keyboard is back in #1.
+/s bash
+/wait 1500
+/type echo not this; clear
+/type seq 1 30
+/wait 400
+/rclick 300 300
+/wait 300
+/click 420 549
+/wait 2000
+/shot output-editor-1.bmp
+/type :q!
+/wait 1500
+/shot output-editor-2.bmp
+/quit

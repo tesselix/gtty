@@ -1,0 +1,27 @@
+# SPDX-FileCopyrightText: 2026 Sagi Forbes Nagar
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Keys with modifiers:  zig build run -- --script test/keys-mod.gt
+# keys-mod-1: test/keys-read.sh got Ctrl+Up (033[1;5A), Shift+Down
+# (033[1;2B), Ctrl+Delete (033[3;5~), Alt+Backspace (033 177).
+# keys-mod-2: at the shell's prompt Alt+Backspace erased "three".
+# keys-mod-3: Ctrl+Up there is plain Up (the last command comes back, no
+# ";5A" typed).
+/s bash
+/wait 1500
+/type sh test/keys-read.sh
+/wait 400
+/key ctrl+up
+/key shift+down
+/key ctrl+delete
+/key alt+backspace
+/wait 2600
+/shot keys-mod-1.bmp
+/text echo one two three
+/wait 200
+/key alt+backspace
+/wait 300
+/shot keys-mod-2.bmp
+/key ctrl+up
+/wait 300
+/shot keys-mod-3.bmp
+/quit

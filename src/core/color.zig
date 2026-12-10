@@ -113,6 +113,8 @@ pub const Theme = struct {
     link: Rgb = Rgb.hex(0xff5fc8),
     /// Find (⌘F): the matches' background (their text in `bg`).
     find: Rgb = Rgb.hex(0xe5c07b),
+    /// The match Enter went to (the other ones stay `find`).
+    find_at: Rgb = Rgb.hex(0xff8a3d),
     /// The update line on top (a newer gtty): its background.
     update: Rgb = Rgb.hex(0xe8c468),
 

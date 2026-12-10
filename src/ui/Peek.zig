@@ -791,7 +791,7 @@ pub fn draw(p: *const Peek, gfx: *Gfx, theme: *const Theme, f: *Gfx.Face, sf: *G
                 _ = text_mod.draw(gfx, f, fx, fy, &desc.hint, theme.dim);
                 break :blk fx;
             } else gfx.text(f, fx, fy, p.filter.items, theme.prompt_fg);
-            if (p.keys) gfx.fill(.{ .x = end, .y = fy, .w = @max(@round(f.cell_w * 0.12), 2), .h = f.cell_h }, theme.cursor);
+            if (p.keys) gfx.caret(.{ .x = end, .y = fy, .w = @max(@round(f.cell_w * 0.12), 2), .h = f.cell_h }, theme.cursor);
             gfx.clip(null);
             // The help list, in rows of its own under the box.
             var obuf: [max_options][]const u8 = undefined;

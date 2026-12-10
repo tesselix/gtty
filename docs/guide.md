@@ -214,11 +214,19 @@ General** (or start with `GTTY_MARKS=0`, `GTTY_MARK_WIDTH=6`,
 
 **⌘F** (Linux: **Ctrl+Shift+F**) opens a small find box in the title
 bar of the window you're working in. Type into it: from the second
-letter on, every match on screen is highlighted (any case), and the box
-shows how many there are. **Enter** gives the keyboard back to the window
+letter on, every match is highlighted (any case), and the box shows how
+many there are in all the output gtty keeps, not only on screen.
+**Enter** (or ↑) goes up to the match above, **Shift+Enter** (or ↓) to the
+one below; the box says which one you're at (`3/17`) and that match is
+orange. **Tab**, or a click in the window, gives the keyboard back to it
 (the highlights stay while you scroll); a click on the box takes it
 again. **Esc** in the box, or its **×**, closes find. ⌘F with the box
 open selects its text.
+
+**Open Output in Editor** (right-click a window) opens the last command's
+output (a finished window: all of it) in your editor, in a window of its
+own that closes with the editor. The editor is `$VISUAL`, else `$EDITOR`,
+else `less`.
 
 ### Copy, paste and the right-click menu
 
@@ -231,6 +239,10 @@ open selects its text.
   pastes the folder it is in (`/a/b`, `~/src`, `sub`), so Enter takes
   you there. Clicking such a path in earlier output while `cd ` is
   typed does the same. A bare name, a folder or anything else is pasted as it is.
+- **Copying from programs**: tmux, vim and others can put text on your
+  clipboard, also from another machine over ssh (OSC 52); the status bar
+  says so. No program can read your clipboard this way. Turn it off in
+  **Settings → General**.
 - **Right click** a window's text or the prompt: **Copy** and **Paste**.
   In a window, also **Open Folder in Finder** and **Get Folder Info** (on
   Linux **Open Folder in Files** and **Folder Properties**) for the
@@ -243,6 +255,12 @@ open selects its text.
 - **Paste ▶** — click the arrow next to Paste for your **last 5 copies**
   in gtty (newest first, each copy listed once; line breaks shown as ⏎).
   Pick one to paste it.
+- **Emoji & Symbols…** (right-click menu, under Paste; **⌃⌘Space**)
+  opens the Mac's emoji picker next to the cursor; what you pick is typed
+  where you were typing: a shell, the prompt, the find box. On Linux
+  (**Emoji…**, **Ctrl+.**) gtty starts the picker your desktop has (KDE's
+  Emoji Selector, GNOME Characters, Emote, Smile, IBus): copy the emoji
+  there and paste it.
 - **History ▶** (in a shell window) — the last 10 folders your shell was
   in. Pick one to `cd` back there (while the shell waits for your input).
 - **Env & Aliases…** (in a zsh or bash window) — every environment
@@ -314,13 +332,16 @@ fix it.
 | ⌘C (Linux: Ctrl+Shift+C) | copy the selected text |
 | ⌘V (Linux: Ctrl+Shift+V), Shift+Insert | paste into the window you're typing into, or the prompt |
 | Right click | menu with **Copy**, **Paste ▶** (your last copies) and **History ▶** (earlier folders) |
-| ⌘F (Linux: Ctrl+Shift+F) | find in the window: matches on screen highlighted |
+| ⌘F (Linux: Ctrl+Shift+F) | find in the window; Enter / Shift+Enter: the match above / below |
 | ⌘/Ctrl + = − 0 | zoom in / out / reset |
 | Mouse wheel, PageUp / PageDown | scroll; over a grid, scroll the grid |
+| Ctrl / Shift / Alt + ↑ ↓, Delete, PageUp, PageDown | to the program, with the modifiers (at a shell's prompt: the plain key) |
+| Alt + Backspace (macOS: ⌥⌫) | erase the word before the cursor |
 | F1–F12 (not F11: maximize), Insert | to the program, as xterm sends them (htop's F10 quits) |
 | Alt + a key (macOS: ⌥, with **Option key as Meta** on in Settings → General) | Meta: Esc + the key, for emacs, readline, tmux, vim; without the setting ⌥ types its characters (å, €) |
 | In vim, less, htop, … | the mouse and the wheel are the program's when it asks for them (vim `set mouse=a`); the wheel scrolls less, man and other pagers. Hold **Shift** to select text, scroll or open the right-click menu yourself |
 | ⌘T (Linux: Ctrl+Shift+T) | new shell, in the folder of the window you're working in |
+| ⌃⌘Space (Linux: Ctrl+.) | the emoji picker |
 | ⌘N (Linux: Ctrl+Shift+N) | new gtty window (another gtty), in that folder too |
 | ⌘W | close the window you're typing into |
 | F11 | maximize |
@@ -379,6 +400,16 @@ points (→ the real path). It stays a moment after the mouse leaves the
 name, so you can move onto it; **click the box** to `cd` there: into
 the folder a link to a folder points to, or to the folder a linked file
 is in (the shell must be waiting at its prompt).
+
+### Links in the output
+
+Move the mouse over a web address (`https://…`, `http://localhost:3000`),
+or over text a program made a link (as `gh` and others do): a dashed box
+appears around it, and the line at the bottom shows the real address.
+**Double-click** it (or ⌘-click; Linux Ctrl-click) to open it in your
+browser; a **click** copies it, or types it at the cursor when you are in
+the middle of typing a command. **Right-click**: Open Link, Copy Link. In
+a program that uses the mouse itself (vim, tmux), hold **Shift**.
 
 ### Opening files from the output
 

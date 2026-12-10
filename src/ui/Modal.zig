@@ -219,7 +219,7 @@ pub fn drawField(e: *const LineEdit, gfx: *Gfx, t: *const Theme, font: *Gfx.Face
     }
     if (!active) return;
     const cx = inner.x + @as(f32, @floatFromInt(e.cursor - first)) * font.cell_w;
-    gfx.fill(.{ .x = cx, .y = ty, .w = @max(@round(2 * ui), 1), .h = font.cell_h }, t.cursor);
+    gfx.caret(.{ .x = cx, .y = ty, .w = @max(@round(2 * ui), 1), .h = font.cell_h }, t.cursor);
 }
 
 /// Draw it centered in `area` over a dimmed `screen` (fonts: `font` for
