@@ -37,8 +37,9 @@ files, licenses); CI checks it and the known vulnerabilities
 ## Used at run time, not shipped
 
 - System libraries and frameworks: libc, Cocoa / CoreServices /
-  AudioToolbox (macOS), libwayland-client (Linux, opened with `dlopen`,
-  MIT), SDL3 / SDL3_ttf from Homebrew or the distribution for a plain
+  AudioToolbox / CoreText (macOS), libwayland-client (Linux, opened with `dlopen`,
+  MIT), HarfBuzz (Linux, `libharfbuzz.so.0`, opened with `dlopen` when
+  installed, "Old MIT"), SDL3 / SDL3_ttf from Homebrew or the distribution for a plain
   `zig build`.
 - Fallback fonts for symbols and emoji (Menlo, Apple Symbols, Apple
   Color Emoji, DejaVu, Noto, …): opened from the system, not bundled.
@@ -50,6 +51,10 @@ files, licenses); CI checks it and the known vulnerabilities
 
 - `src/core/wcwidth.zig`: tables generated from Unicode 16.0 data
   (Python's `unicodedata`). Unicode License v3: Yes.
+- `src/core/grapheme_table.zig` and `src/core/grapheme_test.txt`
+  (Unicode's `GraphemeBreakTest.txt` as code points, used by the unit
+  tests): generated from Unicode 16.0 data by `test/grapheme-table.py`.
+  Unicode License v3: Yes.
 - `src/core/color.zig`: xterm's 16 default colors (the RGB values only).
 - `src/sys/gtty_drag.c`: Wayland request opcodes from `wayland.xml`
   (numbers only; MIT).

@@ -108,7 +108,8 @@ the same on `zig-out/bin/gtty`. Pre-release builds (odd MINOR, and
 dev builds) carry the suite inside: **`gtty --self-test`** (same options)
 runs it on itself, no checkout needed; stable builds leave it out
 (`-Dself-test=true|false` overrides). A test needing a program says so (`#
-needs: vim`) and is skipped without it. The scripts use `@MOD@` (cmd on
+needs: vim`) and is skipped without it; `# env: NAME=value` sets a
+variable for gtty. The scripts use `@MOD@` (cmd on
 macOS, ctrl+shift on Linux) and `@OUT@`; on macOS the runner sets
 `GTTY_MENU_BAR=1`, so the layout and coordinates match Linux (text rows
 from y 64, 18 px each; columns from x 23, 8 px).
@@ -179,6 +180,8 @@ src/
   core/Tee.zig        every job's full output in a temp file (copy-all)
   core/shell_hooks.zig zsh / bash hooks: output marks (OSC 133), word-jump keys
   core/wcwidth.zig    character widths (Unicode 16: wide, emoji, zero-width)
+  core/grapheme.zig   which characters make one (UAX #29, mode 2027); its table
+                      and tests are written by test/grapheme-table.py
   core/trace.zig      GTTY_TRACE debug log (keys, resizes, bytes to jobs)
   ai/Ai.zig           AI requests (curl in the background), answers → plans,
                       the danger check
@@ -188,9 +191,11 @@ src/
   core/color.zig      colors kept as sent, resolved at draw time, contrast fix
   render/Gfx.zig      SDL renderer helpers, glyph cache per pixel size,
                       fallback fonts for symbols and color emoji
+  sys/gtty_shape.*    a whole emoji as one picture (CoreText, HarfBuzz)
   sys/gtty_pty.c      openpty/fork/exec (Linux <pty.h>, macOS <util.h>)
 test/smoke.gt         scripted smoke test
 test/paste.gt         paste + right-click menu test
+test/clusters.gt      whole emoji (mode 2027; GTTY_SHAPER=coretext|harfbuzz|none)
 test/show.gt          show + app picker test (GTTY_SHOW_DRY=1)
 test/settings.gt      menus + settings window test (GTTY_CONFIG, GTTY_MENU_BAR)
 test/fileopener.gt    file opener test (GTTY_SHOW_DRY=1)

@@ -10375,7 +10375,7 @@ fn tickScript(app: *App) void {
     // Test hooks run directly, without touching the prompt (so a shot shows
     // the prompt as the user would see it); everything else is typed in.
     switch (commands.parse(line)) {
-        .wait, .shot, .click, .rclick, .wheel, .dclick, .down, .up, .type, .text, .key, .hold, .resize, .menu, .target, .mods, .record, .slow, .glide, .pace, .dropover, .drop => return app.exec(line),
+        .wait, .shot, .click, .rclick, .wheel, .dclick, .down, .up, .type, .text, .key, .hold, .resize, .menu, .target, .mods, .record, .move, .drag, .slow, .glide, .pace, .dropover, .drop => return app.exec(line),
         else => {},
     }
     app.prompt.clear();

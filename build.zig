@@ -112,6 +112,7 @@ fn selfTestModule(b: *std.Build, on: bool) *std.Build.Module {
         w.add(b, wf, &src, "scripts/linux-check.sh");
         w.add(b, wf, &src, "test/keys-read.sh");
         w.add(b, wf, &src, "test/mouse-read.sh");
+        w.add(b, wf, &src, "test/clusters.sh");
         const io = b.graph.io;
         var dir = b.build_root.handle.openDir(io, "test/linux", .{ .iterate = true }) catch @panic("test/linux missing");
         defer dir.close(io);

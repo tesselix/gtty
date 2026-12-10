@@ -1,0 +1,29 @@
+# SPDX-FileCopyrightText: 2026 Sagi Forbes Nagar
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Whole characters in Neovim (it turns mode 2027 on). Run as clusters.gt.
+# v1: the cursor (a block) on the thumb, the third emoji, all of it;
+# v2: "--" typed right after it, the rest of the line moved by two;
+# v3: the window split, both halves whole and the line between straight;
+# v4: the shell's screen back, nothing left over.
+/s zsh
+/wait 1500
+/type for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do sh test/clusters.sh plain; done > /tmp/gtty-clusters.txt; clear; nvim -u NONE /tmp/gtty-clusters.txt
+/wait 1500
+/text 4l
+/wait 400
+/shot v1.bmp
+/text a--
+/key escape
+/wait 400
+/shot v2.bmp
+/text :vsplit
+/key enter
+/wait 300
+/key ctrl+f
+/wait 400
+/shot v3.bmp
+/text :qa!
+/key enter
+/wait 500
+/shot v4.bmp
+/quit

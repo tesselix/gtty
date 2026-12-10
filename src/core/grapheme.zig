@@ -126,12 +126,15 @@ pub fn firstWidth(cp: u21) u2 {
 ///   half-width kana (ｶﾞ). The mode's text doesn't ask for this; Neovim
 ///   counts them so (not after ASCII), and they need the room.
 ///
-/// Nothing else does: ☝🏽 keeps the one cell of ☝.
+/// - A skin tone after an emoji from U+1F000 on that is narrow by itself
+///   (🕵🏾): an emoji for sure then. Not after the older ☝ ✌ ✍ ⛹: they keep
+///   their one cell, as Neovim counts them.
 pub fn widens(first: u21, prev: u21, cp: u21) bool {
     if (cp == 0xfe0f) return switch (prev) {
         '0'...'9', '#', '*' => true,
         else => classOf(prev) == .pictographic,
     };
+    if (cp >= 0x1f3fb and cp <= 0x1f3ff) return prev >= 0x1f000 and classOf(prev) == .pictographic;
     if (first < 0x80) return false;
     return cp == 0xff9e or cp == 0xff9f or classOf(cp) == .spacing;
 }
@@ -221,6 +224,8 @@ test "cluster widths" {
     try t.expectEqual(1, widthOf(&.{ 0x2764, 0xfe0e }));
     try t.expectEqual(2, widthOf(&.{ '1', 0xfe0f, 0x20e3 }));
     try t.expectEqual(1, widthOf(&.{ 'a', 0xfe0f }));
+    try t.expectEqual(2, widthOf(&.{ 0x1f575, 0x1f3fe })); // 🕵🏾
+    try t.expectEqual(1, widthOf(&.{ 0x261d, 0x1f3fe })); // ☝🏾
     try t.expectEqual(2, widthOf(&.{ 0x915, 0x93f })); // कि
     try t.expectEqual(1, widthOf(&.{ 0x915, 0x94d, 0x937 })); // क्ष
     try t.expectEqual(1, widthOf(&.{ 'a', 0x93f }));

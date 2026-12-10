@@ -3838,8 +3838,14 @@ fn drawPane(gfx: *Gfx, theme: *const Theme, f: *Gfx.Face, s: *Screen, r: Rect, p
             const ex = if (sc[1] > s.cols) r.x + r.w else r.x + @as(f32, @floatFromInt(sc[1])) * f.cell_w;
             gfx.fill(.{ .x = sx, .y = y, .w = ex - sx, .h = f.cell_h }, theme.selection);
         }
+        var after_wide = false;
         for (s.lines.items[row].items, 0..) |cell, col| {
             if (col >= s.cols) break;
+            // A wide character's second cell: its background is drawn with
+            // the first one's (after it, it would cover half the picture).
+            const second = after_wide and cell.cp == 0;
+            after_wide = cell.attrs.wide;
+            const cells: u2 = if (cell.attrs.wide) 2 else 1;
             const x = r.x + @as(f32, @floatFromInt(col)) * f.cell_w;
             // Colors off: plain text color on the body; inverse, dim and
             // underline still show.
@@ -3853,10 +3859,9 @@ fn drawPane(gfx: *Gfx, theme: *const Theme, f: *Gfx.Face, s: *Screen, r: Rect, p
                 bg = if (query_at) |q| (if (!p.before(q[0]) and p.before(q[1])) theme.find_at else theme.find) else theme.find;
                 fg = theme.bg;
             }
-            if (selected) bg = theme.selection else if (!bg.eql(pane_bg)) gfx.fill(.{ .x = x, .y = y, .w = f.cell_w + 0.5, .h = f.cell_h }, bg);
+            if (selected) bg = theme.selection else if (!second and !bg.eql(pane_bg)) gfx.fill(.{ .x = x, .y = y, .w = f.cell_w * @as(f32, @floatFromInt(cells)) + 0.5, .h = f.cell_h }, bg);
             if (cell.attrs.dim) fg = fg.mix(bg, 0.4);
             fg = theme.readable(fg, bg);
-            const cells: u2 = if (cell.attrs.wide) 2 else 1;
             drawCell(gfx, f, s, x, y, &cell, cells, fg);
             if (cell.attrs.underline) gfx.fill(.{ .x = x, .y = y + f.cell_h - 2, .w = f.cell_w * @as(f32, @floatFromInt(cells)), .h = 1 }, fg);
         }

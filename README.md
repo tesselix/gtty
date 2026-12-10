@@ -258,6 +258,9 @@ just work:
 - **Accents and wide characters.** é, שָׁ, 漢字 and 😀 are drawn properly,
   in the prompt and in every text field too, and copying gives back
   exactly what was printed.
+- **Emoji in one piece.** 👨‍👩‍👧, 👍🏽 and 🇮🇱 are one picture each in programs
+  that ask for it, as Neovim does, and the cursor stays in the right
+  place (mode 2027).
 - **Ctrl+I isn't Tab, Shift+Enter isn't Enter.** Programs that ask, as
   Neovim does, can tell such keys apart (the kitty keyboard protocol), so
   each can have its own shortcut.

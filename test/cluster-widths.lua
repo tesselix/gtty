@@ -15,6 +15,7 @@ local samples = {
   { 'rainbow flag', '🏳️‍🌈' }, { 'pirate flag', '🏴‍☠️' }, { 'white flag as emoji', '🏳️' }, { 'white flag', '🏳' },
   { 'England', '🏴󠁧󠁢󠁥󠁮󠁧󠁿' }, { 'pointing up', '☝' }, { 'pointing up, skin tone', '☝🏽' },
   { 'man with a ball, skin tone', '⛹🏽‍♂️' }, { 'detective, skin tone', '🕵🏽‍♂️' },
+  { 'detective, skin tone, no ZWJ', '🕵🏾' },
   { 'ZWJ emoji no font has', '😀‍🍕' }, { 'another', '🍕‍🚀‍🐢' }, { 'ZWJ at the end', '👨‍' },
   { 'Hebrew points', 'שָׁ' }, { 'Hebrew word', 'שָׁלוֹם' }, { 'accent', 'e\u{301}' }, { 'four accents', 'e\u{301}\u{302}\u{303}\u{304}' },
   { 'Arabic word', 'مَرحَبًا' },

@@ -33,6 +33,7 @@
 1 261D+1F3FD pointing up, skin tone
 1 26F9+1F3FD+200D+2642+FE0F man with a ball, skin tone
 2 1F575+1F3FD+200D+2642+FE0F detective, skin tone
+2 1F575+1F3FE detective, skin tone, no ZWJ
 2 1F600+200D+1F355 ZWJ emoji no font has
 2 1F355+200D+1F680+200D+1F422 another
 2 1F468+200D ZWJ at the end

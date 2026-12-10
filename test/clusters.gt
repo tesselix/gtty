@@ -13,7 +13,8 @@
 # no font has: 😀). c2 the right edge: nothing cut in half, the emoji that
 # don't fit on the next row. c3 the same at another width. c4 "^[?2027;2$y
 # ^[?2027;1$y" and "same": the text selected with the mouse and copied is
-# what was printed (macOS). c5 the block cursor on a whole emoji.
+# what was printed (macOS). c5 the block cursor on a whole emoji. c6 wide
+# characters on colored backgrounds: none loses its right half.
 /s zsh
 /wait 1500
 /type clear; sh test/clusters.sh
@@ -39,4 +40,7 @@
 /wait 1000
 /shot c5.bmp
 /wait 1500
+/type clear; printf '\033[44m漢字😀\033[0m \033[7m漢x😀\033[0m \033[41m漢\033[42m字\033[0m|\n'
+/wait 600
+/shot c6.bmp
 /quit

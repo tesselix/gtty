@@ -1134,7 +1134,10 @@ fn dispatchCsi(s: *Screen, final: u8) void {
             s.eraseLine(if (s.nparams == 0) 0 else s.params[0]);
             s.repairWide(s.cur_row);
         },
-        'J' => s.eraseDisplay(if (s.nparams == 0) 0 else s.params[0]),
+        'J' => {
+            s.eraseDisplay(if (s.nparams == 0) 0 else s.params[0]);
+            s.repairWide(s.cur_row);
+        },
         'P' => { // delete chars
             const l = s.line(s.cur_row);
             const n = @min(s.param(0, 1), l.items.len -| s.cur_col);
@@ -1576,15 +1579,19 @@ fn clusterCell(s: *Screen) ?*Cell {
 /// `cp` goes into the cell of the cluster just printed, when it is part of
 /// it; the cursor stays, but for a cluster that becomes two cells wide
 /// (`grapheme.widens`): in the last column it moves to the next row then, as
-/// any wide character.
+/// any wide character. Not one that Neovim counts as one cell (1️⃣, ⛹🏽‍♂️): it
+/// does print those in the last column, and on the next row they would land
+/// on other text. They stay, one cell wide.
 fn join(s: *Screen, cp: u21) bool {
     const cell = s.clusterCell() orelse return false;
     const cl = &s.cluster.?;
     if (!cl.state.add(cp)) return false;
     const prev = cl.prev;
     cl.prev = cp;
+    const agreed = cp != 0xfe0f or (cl.first >= 0x80 and cell.extra == 0);
     cell.extra = s.withMark(cell.extra, cp);
     if (cl.cells == 2 or s.cols < 2 or !grapheme.widens(cl.first, prev, cp)) return true;
+    if (s.cur_col == s.cols and !agreed) return true;
     cl.cells = 2;
     const whole = cell.*;
     s.cur_col -= 1;
@@ -1916,7 +1923,9 @@ fn eraseDisplay(s: *Screen, mode: u32) void {
         } else {
             // Like a classic terminal: push the current screen into scrollback.
             const used = s.lineCount();
-            const rel = s.cur_row - s.screenTop();
+            // The window got shorter with the cursor near its top: the
+            // cursor can be above the screen.
+            const rel = s.cur_row -| s.screenTop();
             s.ensureLine(used + s.rows - 1);
             s.cur_row = used + rel;
             s.ensureLine(s.cur_row);
@@ -3020,6 +3029,34 @@ test "a program's copy (OSC 52)" {
     try std.testing.expectEqualStrings("x", t);
 }
 
+test "clearing the screen after the window got shorter, the cursor near its top" {
+    const t = std.testing;
+    for ([_][]const u8{ "\x1b[J", "\x1b[1J", "\x1b[2J", "\x1b[3J" }) |erase| {
+        var s = Screen.init(t.allocator);
+        defer s.deinit();
+        s.resize(20, 6);
+        s.feed("1\r\n2\r\n3\r\n4\r\n5\r\n6\x1b[1;1H");
+        s.resize(20, 3);
+        s.feed(erase);
+        s.feed("\x1b[Hnew");
+        const got = try s.plainText(t.allocator);
+        defer t.allocator.free(got);
+        try t.expect(std.mem.indexOf(u8, got, "new") != null);
+    }
+}
+
+test "wide characters: ESC[J from the second half of one leaves no first half" {
+    const t = std.testing;
+    var s = Screen.init(t.allocator);
+    defer s.deinit();
+    s.resize(10, 3);
+    s.feed("a漢b\x1b[1;3H\x1b[J");
+    for (s.lines.items[0].items) |cell| try t.expect(!cell.attrs.wide);
+    s.feed("\x1b[1;1Ha漢b\x1b[1;2H\x1b[1J");
+    try t.expectEqual(@as(u21, ' '), s.lines.items[0].items[2].cp);
+    try t.expectEqual(@as(u21, 'b'), s.lines.items[0].items[3].cp);
+}
+
 test "questions about modes (DECRQM), answered in order" {
     const t = std.testing;
     var s = Screen.init(t.allocator);
@@ -3225,15 +3262,24 @@ test "clusters: the last column" {
     s.feed("\x1b[2J\x1b[Habcd👨\u{200D}👩\u{200D}👧x");
     try expectCell(&s, s.screenTop(), 4, "👨‍👩‍👧", true);
     // On the last row the screen scrolls.
-    s.feed("\x1b[2J\x1b[4;1Habcde1\u{FE0F}\u{20E3}");
-    try expectCell(&s, s.cur_row, 0, "1️⃣", true);
+    s.feed("\x1b[2J\x1b[4;1Habcde❤\u{FE0F}");
+    try expectCell(&s, s.cur_row, 0, "❤️", true);
     try t.expect(s.isWrapped(s.cur_row - 1));
     // Joined again at another width, and copied.
     for ([_]u16{ 3, 7, 20, 2, 6 }) |w| {
         s.resize(w, 4);
         const got = try s.plainText(t.allocator);
         defer t.allocator.free(got);
-        try t.expect(std.mem.endsWith(u8, got, "abcde1️⃣"));
+        try t.expect(std.mem.endsWith(u8, got, "abcde❤️"));
+    }
+    // What Neovim counts as one cell stays in the last column.
+    s.clear();
+    for ([_][]const u8{ "1️⃣", "⛹🏽‍♂️" }) |one| {
+        s.feed("\x1b[?2027h\x1b[1;1H\x1b[Kabcde");
+        s.feed(one);
+        try expectCell(&s, 0, 5, one, false);
+        s.feed("\x1b[2;1Hnext");
+        try expectCell(&s, 1, 0, "n", false);
     }
     // One column: nothing is wide.
     s.resize(1, 4);

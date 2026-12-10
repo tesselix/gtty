@@ -10,7 +10,7 @@ this file has what is specific to these tasks.
 | 1 | [Emoji at full width in the prompt](#1-emoji-at-full-width-in-the-prompt) | small | no |
 | 2 | [Smooth redraws (mode 2026)](#2-smooth-redraws-mode-2026) | small | no |
 | 3 | [Kitty keyboard protocol](#3-kitty-keyboard-protocol) | medium | no |
-| 4 | [Whole emoji (mode 2027)](#4-whole-emoji-mode-2027) | medium to large | yes: shaping on Linux |
+| 4 | [Whole emoji (mode 2027)](#4-whole-emoji-mode-2027): done 2026-12-10 | medium to large | decided: HarfBuzz at run time |
 | 5 | [Images (kitty graphics protocol)](#5-images-kitty-graphics-protocol) | large, in 4 steps | yes: limits |
 | 6 | [Checks and leftovers](#6-checks-and-leftovers) | small | no |
 
@@ -167,6 +167,8 @@ program with flags on, then type in the shell: it must work.
 
 ## 4. Whole emoji (mode 2027)
 
+**Done 2026-12-10.** What it does is in `CLAUDE.md` ("Whole characters").
+
 **Problem.** 👨‍👩‍👧 takes 6 cells and 👍🏽 takes 4; both should take 2. ❤️ takes 1
 and should take 2.
 
@@ -277,6 +279,8 @@ the job grid, maximize and clearing the screen.
 - [ ] Mac: the same in the find box and in the gtty prompt.
 - [ ] Linux desktop (GNOME, KDE): Ctrl+. starts the picker; a copied emoji
       pastes.
+- [ ] Linux desktop: whole emoji in Neovim (so far only the pictures of
+      `--self-test` in a VM without a screen).
 - [ ] Linux: `gtty --self-test`, and look at the accents, links and find.
 
 **README animations**
