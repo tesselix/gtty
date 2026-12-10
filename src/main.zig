@@ -123,6 +123,7 @@ test {
     _ = @import("core/kitty_keys.zig");
     _ = @import("ui/sdl_keys.zig");
     _ = @import("core/wcwidth.zig");
+    _ = @import("core/grapheme.zig");
     _ = @import("core/compose.zig");
     _ = @import("core/web_link.zig");
     _ = @import("core/Tee.zig");

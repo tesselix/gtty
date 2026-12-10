@@ -20,6 +20,7 @@
 const std = @import("std");
 const color = @import("color.zig");
 const wcwidth = @import("wcwidth.zig");
+const grapheme = @import("grapheme.zig");
 const web_link = @import("web_link.zig");
 const kitty_keys = @import("kitty_keys.zig");
 const Color = color.Color;
@@ -58,10 +59,13 @@ pub const Zone = enum(u2) { none, input, output, ai };
 /// and went on to the next row. Text exports skip it.
 pub const Cell = struct {
     cp: u21 = ' ',
-    /// The zero-width characters that followed (combining accents, vowel
-    /// points, variation selector, ZWJ), kept so copied text is what was
-    /// printed: 0 none, one as itself, several as `marks_base` + their
-    /// index in the screen's `marks` (read with `marksOf`).
+    /// The characters that followed and are part of this one: zero-width
+    /// ones (combining accents, vowel points, variation selector, ZWJ), and
+    /// with mode 2027 on (`clusters`) the rest of its cluster, which can be
+    /// characters with a width (👨‍👩‍👧, a flag's second half). Kept so copied
+    /// text is what was printed: 0 none, one as itself, several as
+    /// `marks_base` / `whole_base` + their index in the screen's `marks`
+    /// (read with `marksOf`).
     extra: u21 = 0,
     /// The web link (OSC 8) the character is part of: 0 none, else its
     /// number in the screen's `links` + 1 (`linkOf`).
@@ -73,14 +77,20 @@ pub const Cell = struct {
 
 pub const Line = std.ArrayList(Cell);
 
-/// Zero-width characters kept per cell at most; more are dropped.
-pub const max_marks = 8;
-/// Several zero-width characters in one cell, 0 after the last.
+/// Characters kept per cell at most after its first; more are dropped. In a
+/// cluster of mode 2027 the longest emoji have 9 (a couple kissing, each
+/// with a skin tone).
+pub const max_marks = 16;
+const plain_marks = 8;
+/// Several such characters in one cell, 0 after the last.
 const Marks = [max_marks]u21;
-/// `Cell.extra` from here on (above Unicode) is an index into `marks`.
-const marks_base: u21 = 0x110000;
 /// Different sequences kept at most (random input could make any number).
 const marks_limit = 16_384;
+/// `Cell.extra` from here on (above Unicode) is an index into `marks`; from
+/// `whole_base` on the same, for a cell written with mode 2027 on: drawn as
+/// one character (`isWhole`).
+const marks_base: u21 = 0x110000;
+const whole_base: u21 = marks_base + marks_limit;
 
 /// A caret position in the buffer: absolute line index (into `lines`) and a
 /// column boundary (0 = before the first cell, `cols` = after the last).
@@ -286,6 +296,14 @@ insert_mode: bool = false,
 /// Synchronized output (mode 2026): the program is in the middle of a
 /// redraw. FrameHold keeps the bytes back until it is done.
 sync: bool = false,
+/// Whole characters (mode 2027): a cluster (grapheme.zig: 👨‍👩‍👧, 👍🏽, 🇮🇱, ❤️)
+/// takes one cell or two, not those of each of its characters. Only for a
+/// program that asked: shells count the old way. Off at the shell's prompt
+/// and `ESC c`.
+clusters: bool = false,
+/// The cluster just printed, right before the cursor: what comes next may
+/// be part of it. Null once the cursor moved or something else changed.
+cluster: ?Cluster = null,
 /// The kitty keyboard protocol's flags (core/kitty_keys.zig), for the main
 /// screen and the alternate one: each keeps its own, so an editor leaves
 /// the shell's alone. Off at the shell's prompt and `ESC c`.
@@ -327,6 +345,13 @@ utf8_need: u3 = 0,
 
 pub const Range = struct { start: u64, end: ?u64 = null };
 
+const Cluster = struct {
+    state: grapheme.State,
+    first: u21,
+    prev: u21,
+    cells: u2,
+};
+
 pub fn init(gpa: std.mem.Allocator) Screen {
     return .{ .gpa = gpa };
 }
@@ -353,6 +378,7 @@ fn dropLinks(s: *Screen) void {
 
 /// New grid size. A new width reflows the text to fill it.
 pub fn resize(s: *Screen, cols: u16, rows: u16) void {
+    s.cluster = null;
     const new_cols = @max(cols, 1);
     // The full-screen program redraws its page at the new size: the page
     // is dropped before a reflow and made again, blank, after it.
@@ -374,6 +400,7 @@ pub fn resize(s: *Screen, cols: u16, rows: u16) void {
 }
 
 pub fn clear(s: *Screen) void {
+    s.cluster = null;
     const n_rows = s.lines.items.len;
     for (s.lines.items) |*l| l.deinit(s.gpa);
     s.lines.clearRetainingCapacity();
@@ -519,6 +546,10 @@ fn ground(s: *Screen, b: u8) void {
         s.put(0xfffd);
     }
     switch (b) {
+        0x08...0x0d => s.cluster = null, // the cursor moves
+        else => {},
+    }
+    switch (b) {
         0x1b => s.state = .esc,
         '\n', 0x0b, 0x0c => {
             // The end of a line the user typed (its echo): what follows is
@@ -559,6 +590,10 @@ fn ground(s: *Screen, b: u8) void {
 
 fn escape(s: *Screen, b: u8) void {
     s.state = .ground;
+    switch (b) {
+        '8', 'M', 'D', 'E' => s.cluster = null, // the cursor moves
+        else => {},
+    }
     switch (b) {
         '[' => {
             s.state = .csi;
@@ -607,6 +642,7 @@ fn escape(s: *Screen, b: u8) void {
             s.charsetsOff();
             s.insert_mode = false;
             s.sync = false;
+            s.clustersOff();
             s.keysOff();
             s.cur_link = 0;
             s.cursor_shape = .bar;
@@ -642,6 +678,7 @@ fn oscEnd(s: *Screen) void {
             s.charsetsOff();
             s.insert_mode = false;
             s.sync = false;
+            s.clustersOff();
             s.keysOff();
             s.cur_link = 0;
             s.cursor_shape = .bar;
@@ -666,6 +703,7 @@ fn oscEnd(s: *Screen) void {
             s.charsetsOff();
             s.insert_mode = false;
             s.sync = false;
+            s.clustersOff();
             s.keysOff();
             s.cur_link = 0;
             s.cursor_shape = .bar;
@@ -884,6 +922,10 @@ fn privateMode(s: *Screen, final: u8) void {
         1015 => s.mouse_enc = if (on) .urxvt else if (s.mouse_enc == .urxvt) .x10 else s.mouse_enc,
         2004 => s.bracketed_paste = on,
         2026 => s.sync = on,
+        2027 => {
+            s.clusters = on;
+            s.cluster = null;
+        },
         else => {},
     };
 }
@@ -904,6 +946,7 @@ fn modeQuery(s: *Screen) void {
         1015 => s.mouse_enc == .urxvt,
         2004 => s.bracketed_paste,
         2026 => s.sync,
+        2027 => s.clusters,
         else => null,
     };
     s.reply("\x1b[?{d};{d}$y", .{ p, @as(u8, if (on) |x| (if (x) 1 else 2) else 0) });
@@ -953,6 +996,11 @@ fn keyMode(s: *Screen) void {
         '<' => st.pop(n orelse 1),
         else => {},
     }
+}
+
+fn clustersOff(s: *Screen) void {
+    s.clusters = false;
+    s.cluster = null;
 }
 
 fn mouseOff(s: *Screen) void {
@@ -1040,6 +1088,8 @@ fn query(s: *Screen, final: u8) void {
 fn dispatchCsi(s: *Screen, final: u8) void {
     if (s.csi_other) {
         if (s.csi_inter == '$' and final == 'p' and s.private == '?') s.modeQuery();
+        // DECSTR, the soft reset: only what mode 2027's text asks of it.
+        if (s.csi_inter == '!' and final == 'p') s.clustersOff();
         return;
     }
     if (final == 'n' or final == 'c') return s.query(final);
@@ -1052,6 +1102,9 @@ fn dispatchCsi(s: *Screen, final: u8) void {
         };
         return;
     }
+    // All but colors and REP move the cursor or change cells: what comes
+    // next isn't part of the character printed before.
+    if (final != 'm' and final != 'b') s.cluster = null;
     const top = s.screenTop();
     switch (final) {
         'm' => s.sgr(),
@@ -1125,9 +1178,15 @@ fn dispatchCsi(s: *Screen, final: u8) void {
         },
         'S' => s.scrollRows(s.region_top, s.regionBot(), s.param(0, 1), false),
         // REP: the last character again, n times (one screen width at
-        // most: random input can ask for billions).
-        'b' => if (s.last_char) |ch| {
-            for (0..@min(s.param(0, 1), s.cols)) |_| s.put(ch);
+        // most: random input can ask for billions); all of its cluster.
+        'b' => {
+            const n = @min(s.param(0, 1), s.cols);
+            if (s.clusterCell()) |p| {
+                const cell = p.*;
+                for (0..n) |_| s.place(s.penCell(cell.cp, cell.extra), s.cluster.?.cells);
+            } else if (s.last_char) |ch| {
+                for (0..n) |_| s.put(ch);
+            }
         },
         'T' => if (s.nparams <= 1) s.scrollRows(s.region_top, s.regionBot(), s.param(0, 1), true),
         else => {},
@@ -1446,8 +1505,32 @@ fn insertBlanks(s: *Screen, n_in: u32) void {
 
 fn put(s: *Screen, cp: u21) void {
     s.last_char = cp;
-    const w = wcwidth.width(cp);
+    if (s.cluster != null and s.join(cp)) return;
+    s.cluster = null;
+    const w = if (s.clusters) grapheme.firstWidth(cp) else wcwidth.width(cp);
     if (w == 0) return s.combine(cp);
+    s.place(s.penCell(cp, 0), w);
+    if (s.clusters) s.cluster = .{
+        .state = .init(cp),
+        .first = cp,
+        .prev = cp,
+        .cells = if (s.cols >= 2) w else 1,
+    };
+}
+
+/// A cell as the pen writes it now.
+fn penCell(s: *const Screen, cp: u21, extra: u21) Cell {
+    var cell = s.pen;
+    cell.cp = cp;
+    cell.extra = extra;
+    cell.link = s.cur_link;
+    // A full-screen program's page gets no marks (its echo isn't a typed line).
+    cell.attrs.zone = if (s.alt != null) .none else if (s.echo) .input else if (s.ai != .off and s.zone != .none) .ai else s.zone;
+    return cell;
+}
+
+/// Write `cell_in` at the cursor, `w` cells wide, and move past it.
+fn place(s: *Screen, cell_in: Cell, w: u2) void {
     // A wide character in the last column goes on to the next row (that
     // column keeps a pad).
     const no_room = w == 2 and s.cols >= 2 and s.cur_col + 1 == s.cols;
@@ -1463,33 +1546,86 @@ fn put(s: *Screen, cp: u21) void {
         s.cur_col = 0;
     }
     if (s.insert_mode) s.insertBlanks(w);
-    var cell = s.pen;
-    cell.cp = cp;
-    cell.link = s.cur_link;
+    var cell = cell_in;
     cell.attrs.wide = w == 2 and s.cols >= 2;
-    // A full-screen program's page gets no marks (its echo isn't a typed line).
-    cell.attrs.zone = if (s.alt != null) .none else if (s.echo) .input else if (s.ai != .off and s.zone != .none) .ai else s.zone;
     if (cell.attrs.wide) s.setCell(s.cur_col + 1, s.blank()); // the old pair there is split first
     s.setCell(s.cur_col, cell);
     if (cell.attrs.wide) {
-        var spacer = cell;
-        spacer.cp = 0;
-        spacer.extra = 0;
-        spacer.attrs.wide = false;
-        s.line(s.cur_row).items[s.cur_col + 1] = spacer;
+        s.line(s.cur_row).items[s.cur_col + 1] = spacerOf(cell);
         s.cur_col += 2;
     } else s.cur_col += 1;
 }
 
+fn spacerOf(cell: Cell) Cell {
+    var spacer = cell;
+    spacer.cp = 0;
+    spacer.extra = 0;
+    spacer.attrs.wide = false;
+    return spacer;
+}
+
+/// The cell of the cluster just printed (`cluster`).
+fn clusterCell(s: *Screen) ?*Cell {
+    const cl = s.cluster orelse return null;
+    if (s.cur_row >= s.lines.items.len or s.cur_col < cl.cells) return null;
+    const l = s.lines.items[s.cur_row].items;
+    const col = s.cur_col - cl.cells;
+    return if (col < l.len) &l[col] else null;
+}
+
+/// `cp` goes into the cell of the cluster just printed, when it is part of
+/// it; the cursor stays, but for a cluster that becomes two cells wide
+/// (`grapheme.widens`): in the last column it moves to the next row then, as
+/// any wide character.
+fn join(s: *Screen, cp: u21) bool {
+    const cell = s.clusterCell() orelse return false;
+    const cl = &s.cluster.?;
+    if (!cl.state.add(cp)) return false;
+    const prev = cl.prev;
+    cl.prev = cp;
+    cell.extra = s.withMark(cell.extra, cp);
+    if (cl.cells == 2 or s.cols < 2 or !grapheme.widens(cl.first, prev, cp)) return true;
+    cl.cells = 2;
+    const whole = cell.*;
+    s.cur_col -= 1;
+    if (s.cur_col + 1 == s.cols) {
+        s.place(whole, 2);
+        return true;
+    }
+    // It has its first cell already: room for the second only.
+    const col = s.cur_col;
+    s.cur_col += 1;
+    if (s.insert_mode) s.insertBlanks(1);
+    s.setCell(col + 1, s.blank());
+    const l = s.line(s.cur_row).items;
+    if (col + 1 >= l.len) return true; // no memory
+    l[col].attrs.wide = true;
+    l[col + 1] = spacerOf(whole);
+    s.cur_col += 1;
+    return true;
+}
+
 /// Write cell `col` of the cursor row. A wide character it overwrites
-/// half of loses its other half (made blank).
+/// half of loses its other half (made blank; `canShrink`: it stays in the
+/// one cell left).
 fn setCell(s: *Screen, col: usize, cell: Cell) void {
     const l = s.line(s.cur_row);
     while (l.items.len <= col) l.append(s.gpa, .{}) catch return;
     const old = l.items[col];
     if (old.attrs.wide and col + 1 < l.items.len) l.items[col + 1] = s.blank();
-    if (old.cp == 0 and col > 0 and l.items[col - 1].attrs.wide) l.items[col - 1] = s.blank();
+    if (old.cp == 0 and col > 0 and l.items[col - 1].attrs.wide) {
+        const left = &l.items[col - 1];
+        if (canShrink(left.*)) left.attrs.wide = false else left.* = s.blank();
+    }
     l.items[col] = cell;
+}
+
+/// A wide cell whose character alone takes one: it became wide by what
+/// follows it (mode 2027: ❤️, 1️⃣). Programs don't all agree on those (Neovim
+/// counts 1️⃣ as one cell and writes the next character on its second half):
+/// it isn't lost then, only drawn smaller.
+fn canShrink(cell: Cell) bool {
+    return cell.attrs.wide and wcwidth.width(cell.cp) == 1;
 }
 
 /// A zero-width character: kept with the character before the cursor.
@@ -1502,33 +1638,41 @@ fn combine(s: *Screen, cp: u21) void {
     if (l[col].cp != 0) l[col].extra = s.withMark(l[col].extra, cp);
 }
 
-/// `extra` (as in `Cell`) with one more zero-width character; unchanged
-/// when there is no more room.
+/// `extra` (as in `Cell`) with one more character; unchanged when there is
+/// no more room.
 fn withMark(s: *Screen, extra: u21, cp: u21) u21 {
-    if (extra == 0) return cp;
+    const whole = s.clusters or isWhole(extra);
+    if (extra == 0 and !whole) return cp;
     var m: Marks = @splat(0);
     const have = s.marksOf(&extra);
-    if (have.len == max_marks) return extra;
+    if (have.len >= @as(usize, if (whole) max_marks else plain_marks)) return extra;
     @memcpy(m[0..have.len], have);
     m[have.len] = cp;
-    if (s.marks_index.get(m)) |x| return x;
+    const base = if (whole) whole_base else marks_base;
+    if (s.marks_index.get(m)) |i| return base + i;
     if (s.marks.items.len == marks_limit) return extra;
-    const x: u21 = marks_base + @as(u21, @intCast(s.marks.items.len));
+    const i: u21 = @intCast(s.marks.items.len);
     s.marks.append(s.gpa, m) catch return extra;
-    s.marks_index.put(s.gpa, m, x) catch {
+    s.marks_index.put(s.gpa, m, i) catch {
         _ = s.marks.pop();
         return extra;
     };
-    return x;
+    return base + i;
 }
 
-/// The zero-width characters of a cell, from its `extra` (a pointer: one
+/// The characters after a cell's first, from its `extra` (a pointer: one
 /// character is the slice itself). Valid until more output is fed.
 pub fn marksOf(s: *const Screen, extra: *const u21) []const u21 {
     if (extra.* == 0) return &.{};
     if (extra.* < marks_base) return extra[0..1];
-    const m = &s.marks.items[extra.* - marks_base];
+    const m = &s.marks.items[extra.* - if (isWhole(extra.*)) whole_base else marks_base];
     return m[0 .. std.mem.indexOfScalar(u21, m, 0) orelse m.len];
+}
+
+/// Written with mode 2027 on, with more than one character: to be drawn as
+/// one picture.
+pub fn isWhole(extra: u21) bool {
+    return extra >= whole_base;
 }
 
 /// After an edit that moved or cut cells (delete / insert / erase): a
@@ -1539,6 +1683,10 @@ fn repairWide(s: *Screen, row: usize) void {
     const l = s.lines.items[row].items;
     for (l, 0..) |*cell, i| {
         if (cell.attrs.wide and (i + 1 >= l.len or l[i + 1].cp != 0)) {
+            if (canShrink(cell.*)) {
+                cell.attrs.wide = false;
+                continue;
+            }
             cell.cp = ' ';
             cell.attrs.wide = false;
             cell.extra = 0;
@@ -1615,6 +1763,7 @@ fn reverseIndex(s: *Screen) void {
 
 fn enterAlt(s: *Screen) void {
     if (s.alt != null) return;
+    s.cluster = null;
     const base = s.lineCount();
     s.alt = .{ .base = base, .row = s.cur_row, .col = s.cur_col };
     s.cur_row = base;
@@ -1644,6 +1793,7 @@ fn fitAltPage(s: *Screen) void {
 
 fn leaveAlt(s: *Screen) void {
     const a = s.alt orelse return;
+    s.cluster = null;
     s.alt = null;
     while (s.lines.items.len > a.base) {
         var l = s.lines.pop().?;
@@ -2782,9 +2932,9 @@ test "several zero-width characters on one character are all kept" {
     const t2 = try textOf(&s);
     defer std.testing.allocator.free(t2);
     try std.testing.expectEqualStrings(in, t2);
-    s.feed("\r\nx" ++ "\u{301}" ** (max_marks + 3));
+    s.feed("\r\nx" ++ "\u{301}" ** (plain_marks + 3));
     const x = s.line(s.cur_row).items[0];
-    try std.testing.expectEqual(@as(usize, max_marks), s.marksOf(&x.extra).len);
+    try std.testing.expectEqual(@as(usize, plain_marks), s.marksOf(&x.extra).len);
 }
 
 test "SGR values after a colon belong to their code" {
@@ -2875,9 +3025,9 @@ test "questions about modes (DECRQM), answered in order" {
     var s = Screen.init(t.allocator);
     defer s.deinit();
     s.resize(20, 4);
-    s.feed("\x1b[?2026$p\x1b[?2027$p\x1b[c");
-    try t.expectEqualStrings("\x1b[?2026;2$y\x1b[?2027;0$y\x1b[?62;22c", s.takeReplies());
-    for ([_]u32{ 1, 9, 25, 47, 1000, 1002, 1003, 1006, 1015, 1047, 1049, 2004, 2026 }) |m| {
+    s.feed("\x1b[?2026$p\x1b[?2027$p\x1b[?2028$p\x1b[c");
+    try t.expectEqualStrings("\x1b[?2026;2$y\x1b[?2027;2$y\x1b[?2028;0$y\x1b[?62;22c", s.takeReplies());
+    for ([_]u32{ 1, 9, 25, 47, 1000, 1002, 1003, 1006, 1015, 1047, 1049, 2004, 2026, 2027 }) |m| {
         for ([_]u8{ 'h', 'l' }, 1..) |c, v| {
             var in: [40]u8 = undefined;
             s.feed(try std.fmt.bufPrint(&in, "\x1b[?{d}{c}\x1b[?{d}$p", .{ m, c, m }));
@@ -2925,4 +3075,232 @@ test "kitty keyboard flags: one stack per screen, off at the prompt" {
     // `ESC[u` is still "back to the saved cursor".
     s.feed("\x1b[2;3H\x1b[s\x1b[4;9H\x1b[u");
     try t.expectEqual(@as(u16, 2), s.cur_col);
+}
+
+/// A cell, for a test: its characters (spacers and pads: 0) and width.
+fn expectCell(s: *const Screen, row: usize, col: usize, text: []const u8, wide: bool) !void {
+    const cell = s.cellAt(row, col);
+    var buf: [128]u8 = undefined;
+    const at: Pos = .{ .row = row, .col = @intCast(col) };
+    try std.testing.expectEqualStrings(text, buf[0..s.cellsText(&[_]Pos{at}, &buf).?]);
+    try std.testing.expectEqual(wide, cell.attrs.wide);
+    if (wide) try std.testing.expectEqual(@as(u21, 0), s.cellAt(row, col + 1).cp);
+}
+
+test "clusters: as wide as Neovim counts them" {
+    const t = std.testing;
+    // What gtty does on purpose another way, and its width.
+    const others = [_]struct { name: []const u8, cells: u16 }{
+        // U+FE0F makes these two cells (the mode's text, libvaxis, Charm);
+        // Neovim can't have a wide character that starts with ASCII yet.
+        .{ .name = "keycap 1", .cells = 2 },
+        .{ .name = "keycap #", .cells = 2 },
+        .{ .name = "1 and U+FE0F only", .cells = 2 },
+        // The same: U+FE0F after ♂. Neovim looks for it only after the first.
+        .{ .name = "man with a ball, skin tone", .cells = 2 },
+        // One character, as with the mode off (and as the other two count).
+        .{ .name = "white flag", .cells = 1 },
+    };
+    var lines = std.mem.tokenizeScalar(u8, @embedFile("cluster_widths_test.txt"), '\n');
+    var n: usize = 0;
+    var differ: usize = 0;
+    while (lines.next()) |ln| {
+        if (ln[0] == '#') continue;
+        n += 1;
+        var cols = std.mem.splitScalar(u8, ln, ' ');
+        const theirs = try std.fmt.parseInt(u16, cols.next().?, 10);
+        const hex = cols.next().?;
+        const name = cols.rest();
+        const want = for (others) |o| {
+            if (!std.mem.eql(u8, o.name, name)) continue;
+            try t.expect(o.cells != theirs); // else it is no difference any more
+            differ += 1;
+            break o.cells;
+        } else theirs;
+        var text: std.ArrayList(u8) = .empty;
+        defer text.deinit(t.allocator);
+        var cps = std.mem.splitScalar(u8, hex, '+');
+        while (cps.next()) |h| {
+            var buf: [4]u8 = undefined;
+            try text.appendSlice(t.allocator, buf[0..try std.unicode.utf8Encode(try std.fmt.parseInt(u21, h, 16), &buf)]);
+        }
+        // At once, and a byte at a time.
+        for ([_]usize{ text.items.len, 1 }) |step| {
+            var s = Screen.init(t.allocator);
+            defer s.deinit();
+            s.resize(40, 3);
+            s.feed("\x1b[?2027h");
+            var i: usize = 0;
+            while (i < text.items.len) : (i += step) s.feed(text.items[i..][0..step]);
+            t.expectEqual(want, s.cur_col) catch |e| {
+                std.debug.print("{s}\n", .{ln});
+                return e;
+            };
+            const got = try s.plainText(t.allocator);
+            defer t.allocator.free(got);
+            try t.expectEqualStrings(text.items, got);
+        }
+    }
+    try t.expect(n > 50);
+    try t.expectEqual(others.len, differ);
+}
+
+test "clusters: only with the mode on" {
+    const t = std.testing;
+    var s = Screen.init(t.allocator);
+    defer s.deinit();
+    s.resize(40, 4);
+    const text = "👨‍👩‍👧👍🏽🇮🇱❤️1️⃣";
+    s.feed(text);
+    try t.expectEqual(@as(u16, 6 + 4 + 2 + 1 + 1), s.cur_col);
+    s.feed("\r\n\x1b[?2027h" ++ text);
+    try t.expectEqual(@as(u16, 5 * 2), s.cur_col);
+    try expectCell(&s, 1, 0, "👨‍👩‍👧", true);
+    try expectCell(&s, 1, 8, "1️⃣", true);
+    s.feed("\x1b[?2027l\r\n" ++ text);
+    try t.expectEqual(@as(u16, 14), s.cur_col);
+    const got = try s.plainText(t.allocator);
+    defer t.allocator.free(got);
+    try t.expectEqualStrings(text ++ "\n" ++ text ++ "\n" ++ text, got);
+    // A program killed with it on.
+    for ([_][]const u8{ "\x1b]133;D;0\x07", "\x1b]133;A\x07", "\x1bc", "\x1b[!p" }) |end| {
+        s.feed("\x1b[?2027h");
+        s.feed(end);
+        try t.expect(!s.clusters);
+    }
+}
+
+test "clusters: only with what was printed just before" {
+    const t = std.testing;
+    var s = Screen.init(t.allocator);
+    defer s.deinit();
+    s.resize(20, 4);
+    s.feed("\x1b[?2027h");
+    // A color, a link or a question in between changes nothing.
+    s.feed("👍\x1b[31m\x1b[6n\x1b]8;;\x07🏽");
+    try t.expectEqual(@as(u16, 2), s.cur_col);
+    // The cursor moved, even back to the same place: a cell of its own.
+    for ([_][]const u8{ "\x1b[D\x1b[C", "\x08\x1b[C", "\x1b7\x1b8", "\x1b[1;3H", "\x1b[K", "\x1b[s\x1b[u" }) |move| {
+        s.feed("\x1b[1;1H\x1b[2K👍");
+        s.feed(move);
+        s.feed("🏽");
+        try t.expectEqual(@as(u16, 4), s.cur_col);
+    }
+    // Two flags, three regional indicators.
+    s.feed("\x1b[1;1H\x1b[2K🇮🇱🇺🇸🇮");
+    try t.expectEqual(@as(u16, 6), s.cur_col);
+    // A zero-width character that ends a cluster stays in the cell.
+    s.feed("\x1b[1;1H\x1b[2Ka\u{200B}b");
+    try t.expectEqual(@as(u16, 2), s.cur_col);
+    try expectCell(&s, 0, 0, "a\u{200B}", false);
+    // A sign that takes no cell doesn't swallow what follows it.
+    s.feed("\x1b[1;1H\x1b[2Kx\u{600}12");
+    try t.expectEqual(@as(u16, 3), s.cur_col);
+    // REP: the whole character again, in the colors of now.
+    s.feed("\x1b[1;1H\x1b[2K👍🏽\x1b[2b|");
+    for (0..3) |i| try expectCell(&s, 0, i * 2, "👍🏽", true);
+    try expectCell(&s, 0, 6, "|", false);
+}
+
+test "clusters: the last column" {
+    const t = std.testing;
+    var s = Screen.init(t.allocator);
+    defer s.deinit();
+    s.resize(6, 4);
+    s.feed("\x1b[?2027h");
+    // ❤ fits, U+FE0F makes it wide: it moves to the next row, whole.
+    s.feed("abcde❤");
+    try t.expectEqual(@as(usize, 0), s.cur_row);
+    s.feed("\u{FE0F}x");
+    try t.expectEqual(@as(usize, 1), s.cur_row);
+    try t.expect(s.isWrapped(0));
+    try t.expectEqual(@as(u21, 0), s.cellAt(0, 5).cp);
+    try expectCell(&s, 1, 0, "❤️", true);
+    try expectCell(&s, 1, 2, "x", false);
+    // One more column to the left: it fits.
+    s.feed("\x1b[2J\x1b[Habcd❤\u{FE0F}");
+    const top = s.screenTop();
+    try expectCell(&s, top, 4, "❤️", true);
+    // The rest of a wide one that fills the row joins it there.
+    s.feed("\x1b[2J\x1b[Habcd👨\u{200D}👩\u{200D}👧x");
+    try expectCell(&s, s.screenTop(), 4, "👨‍👩‍👧", true);
+    // On the last row the screen scrolls.
+    s.feed("\x1b[2J\x1b[4;1Habcde1\u{FE0F}\u{20E3}");
+    try expectCell(&s, s.cur_row, 0, "1️⃣", true);
+    try t.expect(s.isWrapped(s.cur_row - 1));
+    // Joined again at another width, and copied.
+    for ([_]u16{ 3, 7, 20, 2, 6 }) |w| {
+        s.resize(w, 4);
+        const got = try s.plainText(t.allocator);
+        defer t.allocator.free(got);
+        try t.expect(std.mem.endsWith(u8, got, "abcde1️⃣"));
+    }
+    // One column: nothing is wide.
+    s.resize(1, 4);
+    s.feed("\x1b[?2027h❤\u{FE0F}👨\u{200D}👩");
+}
+
+test "clusters: insert mode" {
+    const t = std.testing;
+    var s = Screen.init(t.allocator);
+    defer s.deinit();
+    s.resize(8, 4);
+    s.feed("\x1b[?2027habcdef\x1b[1;2H\x1b[4h❤\u{FE0F}👍🏽");
+    const got = try s.plainText(t.allocator);
+    defer t.allocator.free(got);
+    try t.expectEqualStrings("a❤️👍🏽bcd", got);
+    try t.expectEqual(@as(usize, 8), s.lines.items[0].items.len);
+    // In the last column: on to the next row, whose text moves right by two.
+    s.feed("\x1b[4l\x1b[2J\x1b[2;1Hxyz\x1b[1;8H\x1b[4h❤\u{FE0F}");
+    const top = s.screenTop();
+    try t.expectEqual(@as(u21, 0), s.cellAt(top, 7).cp);
+    try expectCell(&s, top + 1, 0, "❤️", true);
+    try expectCell(&s, top + 1, 2, "x", false);
+    // A wide character pushed half off the edge is gone, not left torn.
+    s.feed("\x1b[4l\x1b[2J\x1b[Habcdef漢\x1b[1;1H\x1b[4h❤");
+    s.feed("\u{FE0F}");
+    const l = s.lines.items[s.screenTop()].items;
+    for (l, 0..) |cell, i| if (cell.attrs.wide) try t.expect(i + 1 < l.len and l[i + 1].cp == 0);
+}
+
+test "clusters: one made wide by U+FE0F shrinks when its second half is written on" {
+    const t = std.testing;
+    var s = Screen.init(t.allocator);
+    defer s.deinit();
+    s.resize(10, 4);
+    // Neovim: 1️⃣ is one cell, so it goes to column 2 for what follows.
+    s.feed("\x1b[?2027h1\u{FE0F}\u{20E3}\x1b[1;2Hx");
+    try expectCell(&s, 0, 0, "1️⃣", false);
+    try expectCell(&s, 0, 1, "x", false);
+    s.feed("\x1b[2;1H1\u{FE0F}\u{20E3}\x1b[2;2H\x1b[K");
+    try expectCell(&s, 1, 0, "1️⃣", false);
+    // A character that is wide by itself is gone, as always.
+    s.feed("\x1b[3;1H👍🏽\x1b[3;2Hx");
+    try expectCell(&s, 2, 0, " ", false);
+}
+
+test "clusters: hostile input" {
+    const t = std.testing;
+    const parts = [_][]const u8{ "👨", "\u{200D}", "👩", "🏽", "\u{FE0F}", "❤", "1", "\u{20E3}", "🇮", "🇱", "क", "ि", "्", "漢", "\r", "\n", "\x08", "\x1b[4h", "\x1b[4l", "\x1b[2P", "\x1b[3@", "\x1b[K", "\x1b[7b", "\x1b[A", "\x1b[3C", "\x1b[?1049h", "\x1b[?1049l", "\x1bM", "\x1b[2;3r", "\x1b[r", "\x1b[2J", "\x1b[3J", "\x1b[?2027l", "\x1b[?2027h", "\x1b[?2027h", "\x1bc", "\x1b[2X" };
+    var prng = std.Random.DefaultPrng.init(2027);
+    const rnd = prng.random();
+    var s = Screen.init(t.allocator);
+    defer s.deinit();
+    s.max_lines = 50;
+    s.resize(7, 4);
+    s.feed("\x1b[?2027h");
+    for (0..60_000) |_| {
+        s.feed(parts[rnd.uintLessThan(usize, parts.len)]);
+        if (rnd.uintLessThan(usize, 200) == 0) s.resize(2 + rnd.uintLessThan(u16, 9), 4);
+        if (s.cur_row >= s.lines.items.len) continue;
+        const l = s.lines.items[s.cur_row].items;
+        for (l, 0..) |cell, i| {
+            if (cell.attrs.wide) try t.expect(i + 1 < l.len and l[i + 1].cp == 0);
+            try t.expect(s.marksOf(&cell.extra).len <= max_marks);
+        }
+    }
+    // No end to it: kept up to the limit, in one cell.
+    s.feed("\x1bc\x1b[?2027h👨" ++ "\u{200D}👨" ** 100);
+    s.resize(10, 4);
+    try t.expectEqual(@as(usize, max_marks), s.marksOf(&s.cellAt(0, 0).extra).len);
 }

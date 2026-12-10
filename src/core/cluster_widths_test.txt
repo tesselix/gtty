@@ -1,0 +1,64 @@
+# SPDX-FileCopyrightText: 2026 Sagi Forbes Nagar
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Written by test/cluster-widths.lua (Neovim 0.13.0): see there.
+2 1F468 man
+2 1F468+200D+1F469+200D+1F467 family
+2 1F468+200D+1F469+200D+1F467+200D+1F466 family of four
+2 1F9D1+200D+1F33E farmer
+2 1F468+1F3FB+200D+2764+FE0F+200D+1F48B+200D+1F468+1F3FC two men kissing, skin tones
+2 1F44D+1F3FD thumb, skin tone
+2 1F3FD skin tone alone
+2 1F1EE+1F1F1 flag
+2 1F1EE half a flag
+4 1F1EE+1F1F1+1F1EE a flag and a half
+4 1F1EE+1F1F1+1F1FA+1F1F8 two flags
+1 31+FE0F+20E3 keycap 1
+1 23+FE0F+20E3 keycap #
+1 31+20E3 1 and U+20E3 only
+1 31+FE0F 1 and U+FE0F only
+2 2764+FE0F heart as emoji
+1 2764 heart
+1 2764+FE0E heart as text
+2 1F600+FE0E emoji as text
+2 2764+FE0F+200D+1F525 heart on fire
+2 A9+FE0F copyright as emoji
+2 2714+FE0F check as emoji
+1 61+FE0F letter and U+FE0F
+2 1F3F3+FE0F+200D+1F308 rainbow flag
+2 1F3F4+200D+2620+FE0F pirate flag
+2 1F3F3+FE0F white flag as emoji
+2 1F3F3 white flag
+2 1F3F4+E0067+E0062+E0065+E006E+E0067+E007F England
+1 261D pointing up
+1 261D+1F3FD pointing up, skin tone
+1 26F9+1F3FD+200D+2642+FE0F man with a ball, skin tone
+2 1F575+1F3FD+200D+2642+FE0F detective, skin tone
+2 1F600+200D+1F355 ZWJ emoji no font has
+2 1F355+200D+1F680+200D+1F422 another
+2 1F468+200D ZWJ at the end
+1 5E9+5B8+5C1 Hebrew points
+4 5E9+5B8+5C1+5DC+5D5+5B9+5DD Hebrew word
+1 65+301 accent
+1 65+301+302+303+304 four accents
+5 645+64E+631+62D+64E+628+64B+627 Arabic word
+1 915 Devanagari ka
+2 915+93F Devanagari ki
+2 915+93E Devanagari kaa
+1 915+947 Devanagari ke
+1 915+94D+937 Devanagari ksha
+2 938+94D+924+94D+930+940 Devanagari strii
+3 928+92E+938+94D+924+947 Devanagari namaste
+2 995+9CB Bengali ko
+2 BA8+BBF Tamil ni
+1 E17+E35+E48 Thai with marks
+2 E01+E33 Thai kam
+1 D4E+D15 Malayalam with a prefix
+2 1112+1161+11AB Hangul parts L V T
+2 1112+1161 Hangul parts L V
+2 1112 Hangul part L
+2 1100+1100 Hangul parts L L
+2 D558+11AB Hangul syllable and T
+2 D55C Hangul syllable
+2 FF76+FF9E half-width kana, voiced
+2 6F22 CJK
+2 6F22+E0100 CJK with a variation selector

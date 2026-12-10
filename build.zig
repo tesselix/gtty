@@ -143,6 +143,8 @@ fn configure(b: *std.Build, mod: *std.Build.Module, target: std.Build.ResolvedTa
     // Job windows moved between gtty processes: the control socket.
     mod.addCSourceFile(.{ .file = b.path("src/sys/gtty_ctl.c"), .flags = &.{ "-std=gnu11", "-Wall" } });
     mod.addCSourceFile(.{ .file = b.path("src/sys/gtty_ext.c"), .flags = &.{ "-std=gnu11", "-Wall" } });
+    // Several characters drawn as one: HarfBuzz (dlopen).
+    mod.addCSourceFile(.{ .file = b.path("src/sys/gtty_shape.c"), .flags = &.{ "-std=gnu11", "-Wall" } });
 
     if (target.result.os.tag == .macos) {
         // The gtty menu in the system menu bar (Cocoa).
@@ -159,6 +161,8 @@ fn configure(b: *std.Build, mod: *std.Build.Module, target: std.Build.ResolvedTa
         mod.addCSourceFile(.{ .file = b.path("src/sys/gtty_finder.m"), .flags = &.{"-Wall"} });
         // Emoji & Symbols… (the system's Character Viewer).
         mod.addCSourceFile(.{ .file = b.path("src/sys/gtty_emoji.m"), .flags = &.{"-Wall"} });
+        // Several characters drawn as one (CoreText).
+        mod.addCSourceFile(.{ .file = b.path("src/sys/gtty_shape.m"), .flags = &.{ "-Wall", "-fobjc-arc" } });
         // The window under the mouse when a job window is dropped
         // (CGWindowList).
         mod.addCSourceFile(.{ .file = b.path("src/sys/gtty_winat.m"), .flags = &.{"-Wall"} });
@@ -188,6 +192,7 @@ fn configure(b: *std.Build, mod: *std.Build.Module, target: std.Build.ResolvedTa
         mod.linkFramework("CoreServices", .{}); // LaunchServices (`show`)
         mod.linkFramework("CoreFoundation", .{});
         mod.linkFramework("CoreGraphics", .{}); // the window list (window drags)
+        mod.linkFramework("CoreText", .{}); // whole characters (clusters)
         mod.linkFramework("UniformTypeIdentifiers", .{}); // the app chooser
     } else {
         mod.linkSystemLibrary("util", .{}); // openpty on older glibc

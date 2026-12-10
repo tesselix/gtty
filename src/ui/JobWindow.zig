@@ -3802,6 +3802,13 @@ fn maximizeIcon(gfx: *Gfx, r: Rect, theme: *const Theme, ui: f32, maximized: boo
     gfx.fill(.{ .x = box.x, .y = box.y, .w = box.w, .h = 2 * t }, theme.title_fg);
 }
 
+/// The character of one cell.
+fn drawCell(gfx: *Gfx, f: *Gfx.Face, s: *const Screen, x: f32, y: f32, cell: *const Screen.Cell, cells: u2, fg: Rgb) void {
+    const st = Gfx.style(cell.attrs.bold, cell.attrs.italic);
+    const marks = s.marksOf(&cell.extra);
+    if (Screen.isWhole(cell.extra)) gfx.clusterCells(f, x, y, cell.cp, marks, cells, fg, st) else gfx.glyphCellsStyled(f, x, y, cell.cp, marks, cells, fg, st);
+}
+
 /// Columns of a row the find highlight reaches.
 const find_cols_max = 1024;
 
@@ -3850,7 +3857,7 @@ fn drawPane(gfx: *Gfx, theme: *const Theme, f: *Gfx.Face, s: *Screen, r: Rect, p
             if (cell.attrs.dim) fg = fg.mix(bg, 0.4);
             fg = theme.readable(fg, bg);
             const cells: u2 = if (cell.attrs.wide) 2 else 1;
-            gfx.glyphCellsStyled(f, x, y, cell.cp, s.marksOf(&cell.extra), cells, fg, Gfx.style(cell.attrs.bold, cell.attrs.italic));
+            drawCell(gfx, f, s, x, y, &cell, cells, fg);
             if (cell.attrs.underline) gfx.fill(.{ .x = x, .y = y + f.cell_h - 2, .w = f.cell_w * @as(f32, @floatFromInt(cells)), .h = 1 }, fg);
         }
     }
@@ -3871,7 +3878,7 @@ fn drawPane(gfx: *Gfx, theme: *const Theme, f: *Gfx.Face, s: *Screen, r: Rect, p
                 const cell: ?Screen.Cell = if (s.cur_col < line.len) line[s.cur_col] else null;
                 const cells: u2 = if (cell) |cl| (if (cl.attrs.wide) 2 else 1) else 1;
                 gfx.caret(.{ .x = cx, .y = cy, .w = f.cell_w * @as(f32, @floatFromInt(cells)), .h = f.cell_h }, theme.cursor);
-                if (cell) |cl| if (cl.cp != 0) gfx.glyphCellsStyled(f, cx, cy, cl.cp, s.marksOf(&cl.extra), cells, pane_bg, Gfx.style(cl.attrs.bold, cl.attrs.italic));
+                if (cell) |*cl| if (cl.cp != 0) drawCell(gfx, f, s, cx, cy, cl, cells, pane_bg);
             },
         }
     }
