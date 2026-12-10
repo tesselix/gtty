@@ -1,0 +1,46 @@
+# SPDX-FileCopyrightText: 2026 Sagi Forbes Nagar
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Whole characters (mode 2027): emoji made of several characters, letters
+# with their signs. Run from the repo, with a neutral prompt:
+#   S=$(mktemp -d); echo "PROMPT='%1~ %# '" > $S/.zshrc
+#   ZDOTDIR=$S zig-out/bin/gtty --script test/clusters.gt
+# The release builds draw without Homebrew's libraries: look at
+# `zig build -Dbundled-sdl` too, and at GTTY_SHAPER=harfbuzz (what Linux
+# does) and GTTY_SHAPER=none (Linux without HarfBuzz: the first emoji, "IL" for the
+# flag).
+# Expected: c1 "off": each emoji in pieces, as before the mode; "on": one
+# picture each, two cells, the "|" right after it (❤ one cell; 😀‍🍕, which
+# no font has: 😀). c2 the right edge: nothing cut in half, the emoji that
+# don't fit on the next row. c3 the same at another width. c4 "^[?2027;2$y
+# ^[?2027;1$y" and "same": the text selected with the mouse and copied is
+# what was printed (macOS). c5 the block cursor on a whole emoji. c6 wide
+# characters on colored backgrounds: none loses its right half.
+/s zsh
+/wait 1500
+/type clear; sh test/clusters.sh
+/wait 900
+/shot c1.bmp
+/type clear; sh test/clusters.sh edge
+/wait 900
+/shot c2.bmp
+/resize 700 760
+/wait 600
+/shot c3.bmp
+/resize 1100 720
+/wait 600
+/type clear; sh test/clusters.sh ask; sh test/clusters.sh text
+/wait 900
+/drag 20 65 700 83
+/key cmd+c
+/wait 300
+/type clear; sh test/clusters.sh ask; sh test/clusters.sh plain > /tmp/gtty-clusters.txt; (pbpaste; echo) | diff - /tmp/gtty-clusters.txt && echo same
+/wait 1200
+/shot c4.bmp
+/type clear; printf '\033[?2027h\033[2 q👨‍👩‍👧x\033[3D'; sleep 2
+/wait 1000
+/shot c5.bmp
+/wait 1500
+/type clear; printf '\033[44m漢字😀\033[0m \033[7m漢x😀\033[0m \033[41m漢\033[42m字\033[0m|\n'
+/wait 600
+/shot c6.bmp
+/quit

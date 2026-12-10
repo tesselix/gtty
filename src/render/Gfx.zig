@@ -10,6 +10,11 @@
 //! or any with the emoji selector U+FE0F) try the emoji font first and
 //! are drawn as color images, fitted into their cells.
 //!
+//! Several characters that make one (a family emoji, a flag, a letter with
+//! its vowel signs; mode 2027) are one picture (`clusterCells`), from the
+//! system: CoreText on macOS, HarfBuzz on Linux if it is installed, else
+//! the first emoji only (sys/gtty_shape.h; `GTTY_SHAPER` picks, for tests).
+//!
 //! Everything is in physical pixels, so window borders and chrome are not
 //! tied to the character grid. Text cells are placed on the grid of the
 //! pane that draws them.
@@ -22,6 +27,8 @@ const c = @import("../c.zig").c;
 const Rgb = @import("../core/color.zig").Rgb;
 const wcwidth = @import("../core/wcwidth.zig");
 const compose = @import("../core/compose.zig").compose;
+const grapheme = @import("../core/grapheme.zig");
+const max_marks = @import("../core/Screen.zig").max_marks;
 
 pub const Rect = struct {
     x: f32 = 0,
@@ -88,6 +95,16 @@ const Mark = struct {
 /// A mark in a font: the key of `Face.marks`.
 const MarkKey = struct { font: *c.TTF_Font, cp: u21 };
 
+/// The characters of one cluster, 0 after the last: the key of
+/// `Face.clusters`.
+const ClusterKey = [max_marks + 1]u21;
+/// Cluster pictures kept per size; more (a program can make up any number):
+/// all are dropped and made again as needed.
+const clusters_max = 2048;
+
+/// Who draws clusters: see sys/gtty_shape.h.
+const Shaper = enum { coretext, harfbuzz, none };
+
 /// A system font for characters gtty's own font lacks: the first of
 /// `paths` that exists.
 const FallbackFont = struct { paths: []const [:0]const u8, color: bool = false };
@@ -128,6 +145,8 @@ pub const Face = struct {
     /// Key: code point, plus 1 << 21 when an emoji glyph was asked for.
     glyphs: std.AutoHashMapUnmanaged(u32, ?Glyph) = .empty,
     marks: std.AutoHashMapUnmanaged(MarkKey, ?Mark) = .empty,
+    /// The pictures of characters made of several (`clusterGlyph`).
+    clusters: std.AutoHashMapUnmanaged(ClusterKey, ?Glyph) = .empty,
     /// The fallback fonts at this size, opened when first needed.
     fallback: [max_fallbacks]?*c.TTF_Font = @splat(null),
     tried: [max_fallbacks]bool = @splat(false),
@@ -142,6 +161,7 @@ gpa: std.mem.Allocator,
 renderer: *c.SDL_Renderer,
 /// The text cursor drawn last (`caret`), in pixels.
 caret_r: Rect = .{},
+shaper: Shaper = .none,
 faces: std.AutoHashMapUnmanaged(u16, *Face) = .empty,
 fallbacks: std.ArrayList(Fallback) = .empty,
 
@@ -149,7 +169,22 @@ pub fn init(gpa: std.mem.Allocator, renderer: *c.SDL_Renderer) !Gfx {
     if (!c.TTF_Init()) return error.TtfInit;
     var g: Gfx = .{ .gpa = gpa, .renderer = renderer };
     g.findFallbacks();
+    g.shaper = pickShaper();
     return g;
+}
+
+/// `GTTY_SHAPER` (coretext, harfbuzz, none), else the system's. HarfBuzz is
+/// looked for only here: none installed, no clusters.
+fn pickShaper() Shaper {
+    const mac = builtin.os.tag == .macos;
+    const want: Shaper = if (c.getenv("GTTY_SHAPER")) |v|
+        std.meta.stringToEnum(Shaper, std.mem.span(v)) orelse .none
+    else if (mac) .coretext else .harfbuzz;
+    return switch (want) {
+        .coretext => if (mac) want else .none,
+        .harfbuzz => if (c.gtty_shape_supported()) want else .none,
+        .none => want,
+    };
 }
 
 /// Which fallback fonts this system has (paths only; nothing is opened).
@@ -198,6 +233,8 @@ pub fn deinit(g: *Gfx) void {
         var mit = f.marks.valueIterator();
         while (mit.next()) |m| if (m.*) |mark| c.SDL_DestroyTexture(mark.tex);
         f.marks.deinit(g.gpa);
+        dropClusters(f);
+        f.clusters.deinit(g.gpa);
         for (f.fallback) |fb| if (fb) |font| c.TTF_CloseFont(font);
         for (f.styled) |sf| if (sf) |font| c.TTF_CloseFont(font);
         c.TTF_CloseFont(f.font);
@@ -265,18 +302,23 @@ fn glyph(g: *Gfx, f: *Face, cp: u21, emoji: bool, st: Style) ?Glyph {
     return result;
 }
 
+/// Fallback font `i` at `f`'s size, when it has `cp`.
+fn fallbackFont(g: *Gfx, f: *Face, i: usize, cp: u21) ?*c.TTF_Font {
+    if (!f.tried[i]) {
+        f.tried[i] = true;
+        f.fallback[i] = c.TTF_OpenFont(g.fallbacks.items[i].path.ptr, @floatFromInt(f.px));
+        if (f.fallback[i]) |font| c.TTF_SetFontHinting(font, c.TTF_HINTING_LIGHT);
+    }
+    const font = f.fallback[i] orelse return null;
+    return if (c.TTF_FontHasGlyph(font, cp)) font else null;
+}
+
 /// `cp` from the fallback fonts, in order (`color_only`: just the emoji
 /// font).
 fn fromFallbacks(g: *Gfx, f: *Face, cp: u21, color_only: bool) ?Glyph {
     for (g.fallbacks.items, 0..) |fb, i| {
         if (color_only and !fb.color) continue;
-        if (!f.tried[i]) {
-            f.tried[i] = true;
-            f.fallback[i] = c.TTF_OpenFont(fb.path.ptr, @floatFromInt(f.px));
-            if (f.fallback[i]) |font| c.TTF_SetFontHinting(font, c.TTF_HINTING_LIGHT);
-        }
-        const font = f.fallback[i] orelse continue;
-        if (!c.TTF_FontHasGlyph(font, cp)) continue;
+        const font = g.fallbackFont(f, i, cp) orelse continue;
         // A color font can still fail to draw (no PNG support): next one.
         if (g.render(font, cp, fb.color, true)) |gl| return gl;
     }
@@ -485,6 +527,11 @@ pub fn glyphCellsStyled(g: *Gfx, f: *Face, x: f32, y: f32, cp_in: u21, marks_in:
         cp = whole;
     }
     const gl = g.glyph(f, cp, emoji, st) orelse return;
+    g.drawGlyph(f, x, y, gl, marks, cells, col);
+}
+
+/// Picture `gl` in its cells, and the accents `marks` over it.
+fn drawGlyph(g: *Gfx, f: *Face, x: f32, y: f32, gl: Glyph, marks: []const u21, cells: u2, col: Rgb) void {
     const box_w = f.cell_w * @as(f32, @floatFromInt(@max(cells, 1)));
     var w = gl.w;
     var h = gl.h;
@@ -517,6 +564,176 @@ pub fn glyphCellsStyled(g: *Gfx, f: *Face, x: f32, y: f32, cp_in: u21, marks_in:
         const md: c.SDL_FRect = .{ .x = @round(x + dx + at * scale), .y = @round(y + dy + mk.y * scale), .w = mk.src.w * scale, .h = mk.src.h * scale };
         _ = c.SDL_RenderTexture(g.renderer, mk.tex, &mk.src, &md);
     }
+}
+
+/// The cell of a character made of several (mode 2027, `Screen.isWhole`):
+/// `cp` and the rest of its cluster, drawn as one. What needs no picture of
+/// its own (accents, ❤️) is drawn as `glyphCellsStyled` does.
+pub fn clusterCells(g: *Gfx, f: *Face, x: f32, y: f32, cp: u21, marks: []const u21, cells: u2, col: Rgb, st: Style) void {
+    if (grapheme.syllable(cp, marks)) |s| return g.glyphCellsStyled(f, x, y, s.cp, marks[s.used..], cells, col, st);
+    const kind = clusterKind(cp, marks);
+    if (kind == .plain) return g.glyphCellsStyled(f, x, y, cp, marks, cells, col, st);
+    if (g.clusterGlyph(f, cp, marks, kind == .emoji)) |gl| return g.drawGlyph(f, x, y, gl, &.{}, cells, col);
+    // Nothing here can: the first emoji; a flag's two letters; a keycap's
+    // digit in the middle of its cells; a letter, and the first sign after
+    // it in the second cell.
+    if (kind == .emoji) {
+        if (cells == 2 and marks.len == 1 and grapheme.classOf(marks[0]) == .regional) {
+            for ([_]u21{ cp, marks[0] }, 0..) |l, i| g.glyphCellsStyled(f, x + f.cell_w * @as(f32, @floatFromInt(i)), y, 'A' + (l - 0x1f1e6), &.{}, 1, col, st);
+            return;
+        }
+        const base = cp < 0x80;
+        const dx = if (base and cells == 2) f.cell_w / 2 else 0;
+        return g.glyphCellsStyled(f, x + dx, y, cp, if (base) &.{} else &.{0xfe0f}, if (base) 1 else cells, col, st);
+    }
+    const n = for (marks, 0..) |m, i| {
+        if (wcwidth.width(m) != 0) break i;
+    } else marks.len;
+    g.glyphCellsStyled(f, x, y, cp, marks[0..n], 1, col, st);
+    if (cells == 2 and n < marks.len) g.glyphCellsStyled(f, x + f.cell_w, y, marks[n], &.{}, 1, col, st);
+}
+
+/// How a cluster is drawn: `plain` its first character, accents over it;
+/// `emoji` one color picture; `text` letters that change next to each other.
+fn clusterKind(cp: u21, marks: []const u21) enum { plain, emoji, text } {
+    const first = grapheme.classOf(cp);
+    const is_emoji = first == .pictographic or first == .regional or
+        (std.mem.indexOfScalar(u21, marks, 0x20e3) != null and std.mem.indexOfScalar(u21, marks, 0xfe0f) != null);
+    if (is_emoji) {
+        if (marks.len > 0 and marks[0] == 0xfe0e) return .plain; // asked for as text
+        for (marks, 0..) |m, i| switch (m) {
+            0xfe0e, 0xfe0f => {},
+            0x200d => if (i + 1 < marks.len) return .emoji, // the last: nothing joined
+            else => if (wcwidth.width(m) != 0 or m == 0x20e3 or (m >= 0xe0020 and m <= 0xe007f)) return .emoji,
+        };
+        return .plain;
+    }
+    for (marks) |m| switch (grapheme.classOf(m)) {
+        .spacing, .consonant => return .text,
+        .extend, .extend_conjunct => if (wcwidth.width(m) == 1) return .text,
+        else => {},
+    };
+    return .plain;
+}
+
+/// One picture of a cluster (cached); null: it can't be drawn here.
+fn clusterGlyph(g: *Gfx, f: *Face, cp: u21, marks: []const u21, emoji: bool) ?Glyph {
+    if (g.shaper == .none) return null;
+    var key: ClusterKey = @splat(0);
+    key[0] = cp;
+    @memcpy(key[1..][0..marks.len], marks);
+    if (f.clusters.get(key)) |gl| return gl;
+    if (f.clusters.count() >= clusters_max) dropClusters(f);
+    const cps = key[0 .. marks.len + 1];
+    // The font that has the first character (gtty's own has no such text).
+    const i = for (g.fallbacks.items, 0..) |fb, i| {
+        if (fb.color == emoji and g.fallbackFont(f, i, cp) != null) break i;
+    } else null;
+    const gl: ?Glyph = if (i) |n| switch (g.shaper) {
+        .coretext => g.drawnByCoreText(f, n, cps, emoji),
+        .harfbuzz => g.drawnByHarfBuzz(f, n, cps, emoji),
+        .none => null,
+    } else null;
+    f.clusters.put(g.gpa, key, gl) catch {
+        if (gl) |x| c.SDL_DestroyTexture(x.tex);
+        return null;
+    };
+    return gl;
+}
+
+fn dropClusters(f: *Face) void {
+    var it = f.clusters.valueIterator();
+    while (it.next()) |gl| if (gl.*) |x| c.SDL_DestroyTexture(x.tex);
+    f.clusters.clearRetainingCapacity();
+}
+
+fn drawnByCoreText(g: *Gfx, f: *Face, font: usize, cps: []const u21, emoji: bool) ?Glyph {
+    var buf: [max_marks + 1]u32 = undefined;
+    for (cps, 0..) |cp, i| buf[i] = cp;
+    var w: c_int = 0;
+    var h: c_int = 0;
+    // An emoji at the size it is drawn at, text at the font's.
+    const px: f32 = if (emoji) f.cell_h else @floatFromInt(f.px);
+    const pixels = c.gtty_cluster_draw(g.fallbacks.items[font].path.ptr, &buf, @intCast(cps.len), px, emoji, &w, &h) orelse return null;
+    defer c.free(pixels);
+    const surf = c.SDL_CreateSurfaceFrom(w, h, c.SDL_PIXELFORMAT_ARGB8888, pixels, w * 4) orelse return null;
+    defer c.SDL_DestroySurface(surf);
+    const gl = g.surfaceGlyph(surf, emoji) orelse return null;
+    _ = c.SDL_SetTextureBlendMode(gl.tex, c.SDL_BLENDMODE_BLEND_PREMULTIPLIED);
+    return gl;
+}
+
+/// HarfBuzz says which glyphs of the font make the cluster, SDL_ttf draws
+/// them.
+fn drawnByHarfBuzz(g: *Gfx, f: *Face, n: usize, cps: []const u21, emoji: bool) ?Glyph {
+    const font = f.fallback[n] orelse return null;
+    const path = g.fallbacks.items[n].path.ptr;
+    var buf: [max_marks + 1]u32 = undefined;
+    for (cps, 0..) |cp, i| buf[i] = cp;
+    var out: [max_marks + 1]c.gtty_glyph = undefined;
+    var adv: f32 = 0;
+    const px: f32 = @floatFromInt(f.px);
+    var len: usize = @intCast(c.gtty_shape(path, &buf, @intCast(cps.len), px, &out, out.len, &adv));
+    if (emoji) {
+        if (len != 1) {
+            // Older Noto Color Emoji know their sequences without U+FE0F.
+            var k: usize = 0;
+            for (cps) |cp| if (cp != 0xfe0f) {
+                buf[k] = cp;
+                k += 1;
+            };
+            len = @intCast(c.gtty_shape(path, &buf, @intCast(k), px, &out, out.len, &adv));
+        }
+        // No picture for all of it: the caller draws the first emoji.
+        if (len != 1) return null;
+        const surf = c.TTF_GetGlyphImageForIndex(font, out[0].glyph, null) orelse return null;
+        defer c.SDL_DestroySurface(surf);
+        return g.surfaceGlyph(surf, true);
+    }
+    if (len == 0) return null;
+    const w = std.math.clamp(@ceil(adv), 1, 4096);
+    const all = c.SDL_CreateSurface(@intFromFloat(w), @max(c.TTF_GetFontHeight(font), 1), c.SDL_PIXELFORMAT_ARGB8888) orelse return null;
+    defer c.SDL_DestroySurface(all);
+    const ascent: f32 = @floatFromInt(c.TTF_GetFontAscent(font));
+    for (out[0..len]) |gg| {
+        const surf = c.TTF_GetGlyphImageForIndex(font, gg.glyph, null) orelse continue;
+        defer c.SDL_DestroySurface(surf);
+        addInk(all, surf, @intFromFloat(@round(gg.x)), @intFromFloat(@round(ascent - gg.y)));
+    }
+    return g.surfaceGlyph(all, false);
+}
+
+/// White ink `src` laid over the white ink `dst` at (x, y).
+fn addInk(dst: *c.SDL_Surface, src: *c.SDL_Surface, x0: i32, y0: i32) void {
+    const from: [*]const u8 = @ptrCast(src.*.pixels orelse return);
+    const to: [*]u8 = @ptrCast(dst.*.pixels orelse return);
+    for (0..@intCast(src.*.h)) |sy| for (0..@intCast(src.*.w)) |sx| {
+        const x = x0 + @as(i32, @intCast(sx));
+        const y = y0 + @as(i32, @intCast(sy));
+        if (x < 0 or y < 0 or x >= dst.*.w or y >= dst.*.h) continue;
+        const s: *align(1) const u32 = @ptrCast(from + sy * @as(usize, @intCast(src.*.pitch)) + sx * 4);
+        const d: *align(1) u32 = @ptrCast(to + @as(usize, @intCast(y)) * @as(usize, @intCast(dst.*.pitch)) + @as(usize, @intCast(x)) * 4);
+        const a = s.* >> 24;
+        const b = d.* >> 24;
+        d.* = (a + b - a * b / 255) << 24 | 0xffffff;
+    };
+}
+
+/// A picture made of `surf`, as from a fallback font: a color one cut to
+/// what can be seen of it.
+fn surfaceGlyph(g: *Gfx, surf: *c.SDL_Surface, is_color: bool) ?Glyph {
+    const src = visibleBox(surf) orelse return null;
+    const tex = c.SDL_CreateTextureFromSurface(g.renderer, surf) orelse return null;
+    _ = c.SDL_SetTextureBlendMode(tex, c.SDL_BLENDMODE_BLEND);
+    _ = c.SDL_SetTextureScaleMode(tex, c.SDL_SCALEMODE_LINEAR); // scaled to its cells
+    return .{
+        .tex = tex,
+        .w = if (is_color) src.w else @floatFromInt(surf.*.w),
+        .h = if (is_color) src.h else @floatFromInt(surf.*.h),
+        .color = is_color,
+        .fallback = true,
+        .src = if (is_color) src else null,
+    };
 }
 
 /// A zero-width character with a picture of its own: not the joiners,

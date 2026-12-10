@@ -1,0 +1,27 @@
+# SPDX-FileCopyrightText: 2026 Sagi Forbes Nagar
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Sync typing between programs with different kitty keyboard flags:
+#   zig build run -- --script test/keys-kitty-sync.gt
+# #1 asked for all flags, #2 for flag 1, #3 (the source) for none. Each
+# gets the keys in its own encoding. kitty-sync-1: Ctrl+Up, Ctrl+A, x, F5:
+#   #3 033[1;5A 001 x 033[15~ (od); #2 ^[[1;5A ^[[97;5u x ^[[15~;
+#   #1 the same with x as ^[[120;;120u, and the releases.
+/s bash
+/wait 1500
+/type F=31
+/s bash
+/wait 1500
+/type F=1
+/s bash
+/wait 1500
+/menu sync-typing
+/wait 300
+/type clear; sh test/keys-read.sh $F
+/wait 700
+/hold ctrl+up
+/hold ctrl+a
+/hold x
+/hold f5
+/wait 2800
+/shot kitty-sync-1.bmp
+/quit

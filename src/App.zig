@@ -32,6 +32,8 @@ const SettingsWindow = @import("ui/SettingsWindow.zig");
 const Config = @import("core/Config.zig");
 const FileOpener = @import("ui/FileOpener.zig");
 const web_link = @import("core/web_link.zig");
+const kitty_keys = @import("core/kitty_keys.zig");
+const sdl_keys = @import("ui/sdl_keys.zig");
 const FileFx = @import("ui/FileFx.zig");
 const Modal = @import("ui/Modal.zig");
 const EnvTrace = @import("core/EnvTrace.zig");
@@ -109,6 +111,18 @@ win_press: ?struct { window: ids_mod.Id, x: f32, y: f32 } = null,
 /// A key sent as Meta (ESC + the key, `metaBytes`): the text event that
 /// follows it (å for ⌥A on macOS, a for Alt+A on Linux) is dropped.
 drop_text: bool = false,
+/// The same for a key sent by the kitty keyboard protocol, but only for
+/// text that comes along with the key: most such keys (Ctrl+B) type none,
+/// and a picked emoji later is the user's.
+drop_now: bool = false,
+/// The key event `onKey` is handling, as SDL gave it (a script's `/key`
+/// has none).
+key_press: ?sdl_keys.Press = null,
+/// The kitty keyboard protocol: a key that types, waiting for its text
+/// (`kittyText`, `flushKitty`), and the keys held whose presses went to a
+/// window as sequences: their releases go there too (`kittyRelease`).
+kitty_wait: ?struct { window: ids_mod.Id, press: sdl_keys.Press } = null,
+kitty_held: [16]?KittyHeld = @splat(null),
 /// A button pressed over a program that takes the mouse (vim, htop,
 /// tmux, …): its moves and its release go to that window's program.
 mouse_report: ?struct { window: ids_mod.Id, button: u8 } = null,
@@ -731,6 +745,8 @@ pub fn run(app: *App) void {
             while (c.SDL_PollEvent(&ev)) app.handle(&ev);
         }
         app.flushKey();
+        app.flushKitty();
+        app.drop_now = false;
         var rehover = false;
         // Shells that exited by themselves this frame: closed after the loop.
         var exited: [8]ids_mod.Id = undefined;
@@ -2767,6 +2783,7 @@ fn emojiKeyPressed(key: c.SDL_Keycode, mod: c.SDL_Keymod) bool {
 fn openEmoji(app: *App) void {
     app.dirty = true;
     app.drop_text = false;
+    app.drop_now = false;
     if (c.getenv("GTTY_SHOW_DRY") != null) return app.say("would open the emoji picker", app.theme.dim);
     if (!c.gtty_emoji_supported()) {
         beep.beep();
@@ -5217,6 +5234,7 @@ fn execGtty(app: *App, cmd_parsed: commands.Command) void {
         .key => |spec| if (keySpec(spec)) |k| {
             if (app.scriptSettings()) |sw| sw.onKey(k.key, k.mod) else if (app.scriptSessions()) |sw| sw.onKey(k.key, k.mod) else if (app.scriptExtensions()) |ew| ew.onKey(k.key, k.mod) else app.onKey(k.key, k.mod);
         } else app.sayFmt("/key: unknown key {s}", .{spec}, app.theme.stderr_accent),
+        .hold => |spec| if (keySpec(spec)) |k| app.scriptHold(k.key, k.mod) else app.sayFmt("/hold: unknown key {s}", .{spec}, app.theme.stderr_accent),
         // Real mouse events (window coordinates, like SDL), to the
         // `/target` window.
         .click => |p| {
@@ -5318,6 +5336,37 @@ fn scriptTyping(app: *App, text: []const u8) void {
     }
 }
 
+/// Script hook `/hold`: a key held long enough to repeat once, then let
+/// go, as SDL's own events (with the text of a key that types).
+fn scriptHold(app: *App, key: c.SDL_Keycode, mod: c.SDL_Keymod) void {
+    const own: c.SDL_Keymod = switch (key) {
+        c.SDLK_LSHIFT => c.SDL_KMOD_LSHIFT,
+        c.SDLK_LCTRL => c.SDL_KMOD_LCTRL,
+        else => 0,
+    };
+    var text = [2]u8{ 0, 0 };
+    if (key >= 0x20 and key < 0x7f and mod & (c.SDL_KMOD_CTRL | c.SDL_KMOD_GUI | c.SDL_KMOD_ALT) == 0) {
+        const typed = c.SDL_GetKeyFromScancode(c.SDL_GetScancodeFromKey(key, null), mod, false);
+        if (typed >= 0x20 and typed < 0x7f) text[0] = @intCast(typed);
+    }
+    for ([_]enum { down, again, up }{ .down, .again, .up }) |step| {
+        if (step == .again and own != 0) continue; // modifiers don't repeat
+        var ev: c.SDL_Event = std.mem.zeroes(c.SDL_Event);
+        ev.key.type = if (step == .up) c.SDL_EVENT_KEY_UP else c.SDL_EVENT_KEY_DOWN;
+        ev.key.key = key;
+        ev.key.scancode = c.SDL_GetScancodeFromKey(key, null);
+        ev.key.mod = if (step == .up) mod else mod | own;
+        ev.key.down = step != .up;
+        ev.key.repeat = step == .again;
+        app.handle(&ev);
+        if (step == .up or text[0] == 0) continue;
+        ev = std.mem.zeroes(c.SDL_Event);
+        ev.text.type = c.SDL_EVENT_TEXT_INPUT;
+        ev.text.text = &text;
+        app.handle(&ev);
+    }
+}
+
 /// Script hook `/key`: "ctrl+shift+left" → the key and its modifiers.
 fn keySpec(spec: []const u8) ?struct { key: c.SDL_Keycode, mod: c.SDL_Keymod } {
     const Name = struct { name: []const u8, v: u32 };
@@ -5331,17 +5380,19 @@ fn keySpec(spec: []const u8) ?struct { key: c.SDL_Keycode, mod: c.SDL_Keymod } {
         .{ .name = "tab", .v = c.SDLK_TAB },             .{ .name = "c", .v = c.SDLK_C },
         .{ .name = "v", .v = c.SDLK_V },                 .{ .name = "insert", .v = c.SDLK_INSERT },
         .{ .name = "a", .v = c.SDLK_A },                 .{ .name = "period", .v = c.SDLK_PERIOD },
-        .{ .name = "space", .v = c.SDLK_SPACE },
-        .{ .name = "n", .v = c.SDLK_N },                 .{ .name = "t", .v = c.SDLK_T },
-        .{ .name = "pageup", .v = c.SDLK_PAGEUP },       .{ .name = "pagedown", .v = c.SDLK_PAGEDOWN },
-        .{ .name = "x", .v = c.SDLK_X },                 .{ .name = "f2", .v = c.SDLK_F2 },
-        .{ .name = "1", .v = c.SDLK_1 },                 .{ .name = "2", .v = c.SDLK_2 },
-        .{ .name = "3", .v = c.SDLK_3 },                 .{ .name = "4", .v = c.SDLK_4 },
-        .{ .name = "f", .v = c.SDLK_F },                 .{ .name = "o", .v = c.SDLK_O },
-        .{ .name = "r", .v = c.SDLK_R },
+        .{ .name = "space", .v = c.SDLK_SPACE },         .{ .name = "n", .v = c.SDLK_N },
+        .{ .name = "t", .v = c.SDLK_T },                 .{ .name = "pageup", .v = c.SDLK_PAGEUP },
+        .{ .name = "pagedown", .v = c.SDLK_PAGEDOWN },   .{ .name = "x", .v = c.SDLK_X },
+        .{ .name = "f2", .v = c.SDLK_F2 },               .{ .name = "1", .v = c.SDLK_1 },
+        .{ .name = "2", .v = c.SDLK_2 },                 .{ .name = "3", .v = c.SDLK_3 },
+        .{ .name = "4", .v = c.SDLK_4 },                 .{ .name = "f", .v = c.SDLK_F },
+        .{ .name = "o", .v = c.SDLK_O },                 .{ .name = "r", .v = c.SDLK_R },
         .{ .name = "f1", .v = c.SDLK_F1 },               .{ .name = "f4", .v = c.SDLK_F4 },
         .{ .name = "f5", .v = c.SDLK_F5 },               .{ .name = "f10", .v = c.SDLK_F10 },
         .{ .name = "f12", .v = c.SDLK_F12 },             .{ .name = "b", .v = c.SDLK_B },
+        .{ .name = "i", .v = c.SDLK_I },                 .{ .name = "f3", .v = c.SDLK_F3 },
+        .{ .name = "kpenter", .v = c.SDLK_KP_ENTER },    .{ .name = "lshift", .v = c.SDLK_LSHIFT },
+        .{ .name = "lctrl", .v = c.SDLK_LCTRL },
     };
     var mod: c.SDL_Keymod = 0;
     var it = std.mem.splitScalar(u8, spec, '+');
@@ -5457,6 +5508,8 @@ fn handle(app: *App, ev: *const c.SDL_Event) void {
     // A paste / copy key acts once per press: its auto-repeats are dropped
     // (a VM or a remote X server easily sends one, and each would paste).
     if (ev.type == c.SDL_EVENT_KEY_DOWN and ev.key.repeat and clipboardKey(ev.key.key, ev.key.mod)) return;
+    // A release goes where the press went, whatever has the keyboard now.
+    if (ev.type == c.SDL_EVENT_KEY_UP) app.kittyRelease(pressOf(ev));
     // Events of the settings, sessions and extensions windows go to them.
     if (app.settings) |sw| if (eventWindow(ev) == sw.id) {
         app.arrowInOtherWindow(ev);
@@ -5487,7 +5540,14 @@ fn handle(app: *App, ev: *const c.SDL_Event) void {
         c.SDL_EVENT_TEXT_INPUT => app.onText(std.mem.span(ev.text.text)),
         c.SDL_EVENT_KEY_DOWN => {
             if (isModifier(ev.key.key)) app.sendHover();
+            app.key_press = pressOf(ev);
+            defer app.key_press = null;
             app.onKey(ev.key.key, ev.key.mod);
+        },
+        // An input method is composing: the key waiting is part of what it
+        // will type, not the program's.
+        c.SDL_EVENT_TEXT_EDITING => if (ev.edit.text != null and ev.edit.text[0] != 0) {
+            app.kitty_wait = null;
         },
         // A modifier key down / up with the mouse on a window's text: look
         // again under the mouse.
@@ -5518,8 +5578,9 @@ fn eventWindow(ev: *const c.SDL_Event) c.SDL_WindowID {
 
 /// Typed text goes to the focused running window, otherwise to the prompt.
 fn onText(app: *App, text: []const u8) void {
-    if (app.drop_text) {
+    if (app.drop_text or app.drop_now) {
         app.drop_text = false;
+        app.drop_now = false;
         return;
     }
     if (app.modal) |*m| {
@@ -5547,7 +5608,7 @@ fn onText(app: *App, text: []const u8) void {
         app.textTyped(w, text);
         // Typing over a selection in the shell's input line replaces it.
         _ = w.deleteSel();
-        w.typeBytes(text);
+        if (app.kittyOn(w)) app.kittyText(w, text) else w.typeBytes(text);
     } else {
         app.setPromptCollapsed(false);
         app.prompt.insertUtf8(text);
@@ -5561,8 +5622,12 @@ fn onKey(app: *App, key: c.SDL_Keycode, mod: c.SDL_Keymod) void {
     const alt = mod & c.SDL_KMOD_ALT != 0;
     const shift = mod & c.SDL_KMOD_SHIFT != 0;
     app.dirty = true;
+    app.flushKitty();
     // A key after a Meta key: its text is its own (also for script keys).
-    if (!isModifier(key)) app.drop_text = false;
+    if (!isModifier(key)) {
+        app.drop_text = false;
+        app.drop_now = false;
+    }
     // The mouse no longer "has" a file (`pointerFresh`) once a key is
     // pressed (modifier keys alone don't count).
     defer if (!isModifier(key)) {
@@ -5701,6 +5766,9 @@ fn onKey(app: *App, key: c.SDL_Keycode, mod: c.SDL_Keymod) void {
     // Select all the window's text: ⌘A, or Ctrl+Shift+A (Ctrl+A alone is
     // the job's: start of line).
     if (key == c.SDLK_A and ((cmd and !ctrl and !alt and !shift) or (ctrl and shift and !cmd))) return app.selectAll();
+    // A program that asked for the kitty keyboard protocol gets its arrows
+    // that way too; a shell's line is edited as always.
+    if (app.focusedJob()) |w| if (!w.atPrompt() and app.kittyPress(w, key, mod)) return;
     // Moving in a job's input: words with Ctrl or ⌥ + arrows, selecting
     // with Shift (see editKey).
     if (app.focusedJob()) |w| if (app.editKey(w, key, ctrl, cmd, alt, shift)) return;
@@ -5711,6 +5779,7 @@ fn onKey(app: *App, key: c.SDL_Keycode, mod: c.SDL_Keymod) void {
         else => {},
     };
     if (app.focusedJob() == null and app.promptKey(key, ctrl, cmd, alt, shift)) return;
+    if (app.focusedJob()) |w| if (w.atPrompt() and app.kittyPress(w, key, mod)) return;
     if (cmd) {
         switch (key) {
             c.SDLK_W => if (app.focus) |i| app.closeWindow(i),
@@ -5722,34 +5791,9 @@ fn onKey(app: *App, key: c.SDL_Keycode, mod: c.SDL_Keymod) void {
     // A running window has focus: keys go straight to its terminal.
     if (app.focusedJob()) |w| {
         var kbuf: [16]u8 = undefined;
-        // Alt (macOS: ⌥ with the setting) + a key: Meta, ESC + the key.
-        if (alt and !ctrl and app.metaOn()) if (metaBytes(key, shift, &kbuf)) |bytes| {
-            app.drop_text = true;
-            w.typeBytes(bytes);
-            return;
-        };
-        // F1–F12 (F11 is gtty's maximize) and Insert, with their
-        // modifiers as xterm sends them.
-        if (fnKeyBytes(key, shift, alt, ctrl, &kbuf)) |bytes| {
-            w.typeBytes(bytes);
-            return;
-        }
-        // ⌥⌫ erases a word everywhere (zsh, bash, …); Alt+Enter is Meta.
-        if (alt and !ctrl) if (altKeyBytes(key, app.metaOn())) |bytes| {
-            w.typeBytes(bytes);
-            return;
-        };
-        // ↑ / ↓ and the like with modifiers are the program's; a shell at
-        // its prompt takes the plain keys (it would print `;5A`).
-        if (!w.atPrompt()) if (modKeyBytes(key, shift, alt, ctrl, w.out.alt != null, &kbuf)) |bytes| {
-            w.typeBytes(bytes);
-            return;
-        };
-        if (jobKeyBytes(key, ctrl, shift, w.out.app_cursor, w.out.alt != null)) |bytes| {
-            // Ctrl+Space and the like may also come as text (" "): only the
-            // control byte goes (Ctrl+letters never did).
-            if (ctrl and ctrlSymbol(key, shift) != null) app.drop_text = true;
-            w.typeBytes(bytes);
+        if (app.oldKey(w, key, mod, &kbuf)) |k| {
+            if (k.drop) app.drop_text = true;
+            w.typeBytes(k.bytes);
         } else switch (key) {
             c.SDLK_PAGEUP => w.out.scrollBy(@intCast(w.rows -| 1)),
             c.SDLK_PAGEDOWN => w.out.scrollBy(-@as(isize, @intCast(w.rows -| 1))),
@@ -5855,21 +5899,229 @@ fn editKey(app: *App, w: *JobWindow, key: c.SDL_Keycode, ctrl: bool, cmd: bool, 
         return true;
     }
     w.dropKeySel();
+    var buf: [16]u8 = undefined;
+    if (moveKeyBytes(key, ctrl, cmd, alt, shift, &buf)) |bytes| w.typeBytes(bytes);
+    return true;
+}
+
+/// ← / → / Home / End for a program, with their modifiers; ⌘ + ← / → are
+/// Home / End.
+fn moveKeyBytes(key: c.SDL_Keycode, ctrl: bool, cmd: bool, alt: bool, shift: bool, buf: *[16]u8) ?[]const u8 {
     const mods: u8 = 1 + @as(u8, @intFromBool(shift)) + 2 * @as(u8, @intFromBool(alt)) + 4 * @as(u8, @intFromBool(ctrl));
     const final: u8 = switch (key) {
         c.SDLK_LEFT => if (cmd) 'H' else 'D',
         c.SDLK_RIGHT => if (cmd) 'F' else 'C',
         c.SDLK_HOME => 'H',
-        else => 'F',
+        c.SDLK_END => 'F',
+        else => return null,
     };
-    if (mods == 1 or cmd) {
-        const plain = [_]u8{ 0x1b, '[', final };
-        w.typeBytes(&plain);
-    } else {
-        var buf: [8]u8 = undefined;
-        w.typeBytes(std.fmt.bufPrint(&buf, "\x1b[1;{d}{c}", .{ mods, final }) catch return true);
+    if (mods == 1 or cmd) return std.fmt.bufPrint(buf, "\x1b[{c}", .{final}) catch null;
+    return std.fmt.bufPrint(buf, "\x1b[1;{d}{c}", .{ mods, final }) catch null;
+}
+
+const OldKey = struct {
+    bytes: []const u8,
+    /// The text event that may follow is dropped: the key was sent.
+    drop: bool = false,
+};
+
+/// What a key sends to window `w`'s program without the kitty keyboard
+/// protocol; null: nothing (its text comes by itself, or it is gtty's).
+fn oldKey(app: *const App, w: *const JobWindow, key: c.SDL_Keycode, mod: c.SDL_Keymod, buf: *[16]u8) ?OldKey {
+    const ctrl = mod & c.SDL_KMOD_CTRL != 0;
+    const alt = mod & c.SDL_KMOD_ALT != 0;
+    const shift = mod & c.SDL_KMOD_SHIFT != 0;
+    // Alt (macOS: ⌥ with the setting) + a key: Meta, ESC + the key.
+    if (alt and !ctrl and app.metaOn()) if (metaBytes(key, shift, buf)) |b| return .{ .bytes = b, .drop = true };
+    // F1–F12 (F11 is gtty's maximize) and Insert, with their modifiers as
+    // xterm sends them.
+    if (fnKeyBytes(key, shift, alt, ctrl, buf)) |b| return .{ .bytes = b };
+    // ⌥⌫ erases a word everywhere (zsh, bash, …); Alt+Enter is Meta.
+    if (alt and !ctrl) if (altKeyBytes(key, app.metaOn())) |b| return .{ .bytes = b };
+    // ↑ / ↓ and the like with modifiers are the program's; a shell at its
+    // prompt takes the plain keys (it would print `;5A`).
+    if (!w.atPrompt()) if (modKeyBytes(key, shift, alt, ctrl, w.out.alt != null, buf)) |b| return .{ .bytes = b };
+    // Ctrl+Space and the like may also come as text (" "): only the control
+    // byte goes (Ctrl+letters never did).
+    const b = jobKeyBytes(key, ctrl, shift, w.out.app_cursor, w.out.alt != null) orelse return null;
+    return .{ .bytes = b, .drop = ctrl and ctrlSymbol(key, shift) != null };
+}
+
+// ------------------------------------------------------------ kitty keyboard protocol
+//
+// A program turns it on (`Screen.keyFlags`), core/kitty_keys.zig writes the
+// sequences. While sync typing is on each window has its own flags, so a
+// key is encoded for each instead of copying the source's bytes.
+
+const KittyHeld = struct { window: ids_mod.Id, press: sdl_keys.Press };
+
+fn pressOf(ev: *const c.SDL_Event) sdl_keys.Press {
+    return .{ .key = ev.key.key, .scancode = ev.key.scancode, .mod = ev.key.mod, .repeat = ev.key.repeat };
+}
+
+/// Does a key typed into `w` need the protocol: in `w`, or in a window
+/// that gets its typing?
+fn kittyOn(app: *App, w: *const JobWindow) bool {
+    if (w.out.keyFlags().any()) return true;
+    if (w.sync != .source) return false;
+    for (app.jobs.items) |j| if (app.followerNow(j) and j.out.keyFlags().any()) return true;
+    return false;
+}
+
+/// A read-only window that gets the source's typing now.
+fn followerNow(app: *App, j: *JobWindow) bool {
+    if (j.sync != .follower or !j.running()) return false;
+    const i = app.indexOfWindow(j) orelse return false;
+    return app.isShown(i);
+}
+
+/// The windows a key typed into `w` goes to: `w`, then sync typing's.
+const KeyTargets = struct {
+    app: *App,
+    first: ?*JobWindow,
+    mirror: bool,
+    i: usize = 0,
+
+    fn next(t: *KeyTargets) ?*JobWindow {
+        if (t.first) |w| {
+            t.first = null;
+            return w;
+        }
+        if (!t.mirror) return null;
+        while (t.i < t.app.jobs.items.len) {
+            const j = t.app.jobs.items[t.i];
+            t.i += 1;
+            if (t.app.followerNow(j)) return j;
+        }
+        return null;
     }
+};
+
+fn keyTargets(app: *App, w: *JobWindow) KeyTargets {
+    return .{ .app = app, .first = w, .mirror = w.sync == .source };
+}
+
+/// A key for the job in `w`, by the protocol. False: not a key for it
+/// (the protocol is off, or the key is gtty's), as before then.
+fn kittyPress(app: *App, w: *JobWindow, key: c.SDL_Keycode, mod: c.SDL_Keymod) bool {
+    if (!app.kittyOn(w)) return false;
+    var press = app.key_press orelse sdl_keys.Press{ .key = key, .mod = mod };
+    const k = sdl_keys.kittyKey(press, .press) orelse return false;
+    const ctrl = mod & c.SDL_KMOD_CTRL != 0;
+    const alt = mod & c.SDL_KMOD_ALT != 0;
+    // ⌘ keys are gtty's, and so is scrolling back.
+    if (mod & c.SDL_KMOD_GUI != 0 and !kitty_keys.isModifier(k.code)) return false;
+    if ((key == c.SDLK_PAGEUP or key == c.SDLK_PAGEDOWN) and w.out.alt == null) return false;
+    // A key held since before the program asked isn't a repeat to it.
+    if (press.repeat and app.heldAt(press) == null) press.repeat = false;
+    if (kitty_keys.types(k.code)) {
+        // Its text comes next, and decides what is sent.
+        if (!ctrl and !(alt and app.metaOn())) {
+            app.kitty_wait = .{ .window = w.uid, .press = press };
+            return true;
+        }
+        app.drop_now = true;
+    }
+    app.typeKey(w, press, "");
     return true;
+}
+
+/// Text typed into `w` while the protocol is on there: with the key that
+/// typed it, or alone (a picked emoji, an input method).
+fn kittyText(app: *App, w: *JobWindow, text: []const u8) void {
+    const wait = app.kitty_wait;
+    app.kitty_wait = null;
+    if (wait) |k| if (k.window == w.uid) return app.typeKey(w, k.press, text);
+    app.typeKey(w, null, text);
+}
+
+/// A key that should have typed and didn't (a dead key).
+fn flushKitty(app: *App) void {
+    const k = app.kitty_wait orelse return;
+    app.kitty_wait = null;
+    if (app.jobByUid(k.window)) |w| if (w.running()) app.typeKey(w, k.press, "");
+}
+
+/// Send a press (or repeat) with its text to `w` and the windows synced to
+/// it, each in its own encoding.
+fn typeKey(app: *App, w: *JobWindow, press: ?sdl_keys.Press, text: []const u8) void {
+    var held = false;
+    var targets = app.keyTargets(w);
+    while (targets.next()) |j| {
+        const f = j.out.keyFlags();
+        var key: ?kitty_keys.Key = if (press) |p| sdl_keys.kittyKey(p, if (p.repeat) .repeat else .press) else null;
+        // ⌥ was used up to type the character (å): the program gets that.
+        const composed = text.len > 0 and (key == null or key.?.mods.alt);
+        if (composed and f.text) key = .{ .code = 0 };
+        // Text as it is: no protocol here, no key for it, or no sequence
+        // that could carry it.
+        if (text.len > 0 and (!f.all or !kitty_keys.printable(text) or key == null or (composed and !f.text))) {
+            j.keyBytes(text, false);
+            continue;
+        }
+        var k = key orelse continue;
+        k.text = text;
+        if (press) |p| k = sdl_keys.forProgram(k, p, f);
+        // A key that types, without its text (a dead key): only a program
+        // that wants every key hears of it.
+        const p = press orelse sdl_keys.Press{ .key = 0 };
+        const meta = k.mods.alt and app.metaOn();
+        if (text.len == 0 and kitty_keys.types(k.code) and !k.mods.ctrl and !meta and !f.all) continue;
+        var buf: [1024]u8 = undefined;
+        const out: kitty_keys.Out = if (f.any()) kitty_keys.encode(k, f, &buf) catch {
+            j.keyBytes(text, false); // too long for a sequence
+            continue;
+        } else .legacy;
+        switch (out) {
+            .none => {},
+            .bytes => |b| {
+                j.keyBytes(b, kitty_keys.isModifier(k.code));
+                held = held or (f.events and !composed);
+            },
+            .legacy => {
+                var kbuf: [16]u8 = undefined;
+                const mod = p.mod;
+                const b = moveKeyBytes(p.key, mod & c.SDL_KMOD_CTRL != 0, false, mod & c.SDL_KMOD_ALT != 0, mod & c.SDL_KMOD_SHIFT != 0, &kbuf) orelse
+                    if (app.oldKey(j, p.key, mod, &kbuf)) |o| o.bytes else continue;
+                j.keyBytes(b, false);
+                held = held or f.events;
+            },
+        }
+    }
+    if (held) if (press) |p| app.hold(w, p);
+}
+
+fn heldAt(app: *const App, press: sdl_keys.Press) ?usize {
+    for (app.kitty_held, 0..) |h, i| if (h) |x| if (x.press.same(press)) return i;
+    return null;
+}
+
+/// Remember a key sent as a sequence until it is let go. More than fit:
+/// the first slot's is forgotten (its release isn't sent).
+fn hold(app: *App, w: *const JobWindow, press: sdl_keys.Press) void {
+    const i = app.heldAt(press) orelse for (app.kitty_held, 0..) |h, i| {
+        if (h == null) break i;
+    } else 0;
+    app.kitty_held[i] = .{ .window = w.uid, .press = press };
+}
+
+/// A key let go: the release, for the window that got the press.
+fn kittyRelease(app: *App, press: sdl_keys.Press) void {
+    app.flushKitty(); // its press first
+    const i = app.heldAt(press) orelse return;
+    const held = app.kitty_held[i].?;
+    app.kitty_held[i] = null;
+    const w = app.jobByUid(held.window) orelse return;
+    if (!w.running()) return;
+    var key = sdl_keys.kittyKey(held.press, .release) orelse return;
+    key.mods = sdl_keys.mods(press.mod);
+    var targets = app.keyTargets(w);
+    while (targets.next()) |j| {
+        var buf: [64]u8 = undefined;
+        const f = j.out.keyFlags();
+        const out = kitty_keys.encode(sdl_keys.forProgram(key, held.press, f), f, &buf) catch continue;
+        if (out == .bytes) j.keyBytes(out.bytes, true);
+    }
 }
 
 /// Alt is Meta: always on Linux, on macOS only with `option-as-meta`
@@ -7457,7 +7709,6 @@ const ModalJob = union(enum) {
     restore: struct { id: []u8, window: ids_mod.Id },
     /// Save this gtty's windows as a session named as the field says?
     /// 0 Cancel, 1 Save (`window` 0: centered on gtty's window).
-
     /// The window it is about.
     fn window(j: ModalJob) ?ids_mod.Id {
         return switch (j) {
@@ -10124,7 +10375,7 @@ fn tickScript(app: *App) void {
     // Test hooks run directly, without touching the prompt (so a shot shows
     // the prompt as the user would see it); everything else is typed in.
     switch (commands.parse(line)) {
-        .wait, .shot, .click, .rclick, .wheel, .dclick, .down, .up, .type, .text, .key, .resize, .menu, .target, .mods, .record, .slow, .glide, .pace, .dropover, .drop => return app.exec(line),
+        .wait, .shot, .click, .rclick, .wheel, .dclick, .down, .up, .type, .text, .key, .hold, .resize, .menu, .target, .mods, .record, .move, .drag, .slow, .glide, .pace, .dropover, .drop => return app.exec(line),
         else => {},
     }
     app.prompt.clear();

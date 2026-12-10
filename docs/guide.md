@@ -361,8 +361,22 @@ back exactly what the program printed. The same goes for what you type in
 the gtty prompt, the find box and gtty's other text fields: a letter and
 its accent are one step for the arrows and Backspace.
 
+A program that asks for whole characters (mode 2027), as Neovim does,
+gets an emoji made of several parts (a family, a skin tone, a flag) as
+one picture two columns wide. On Linux this uses HarfBuzz, which desktops
+normally have; without it you see the first emoji of the group, and a flag
+as its two letters. The shell counts columns the old way, so at its prompt
+these emoji still show in parts.
+
 A program that marks where a redraw starts and ends (synchronized output,
 mode 2026) is shown a whole frame at a time, never a half-drawn one.
+
+A program that asks for the kitty keyboard protocol, as Neovim does, can
+tell keys apart that look the same to older programs: Ctrl+I and Tab,
+Shift+Enter and Enter. There is nothing to turn on, and gtty's own
+shortcuts still come first. Shortcuts keep working with a Hebrew or
+Cyrillic keyboard layout. On macOS, ⌥ counts as Alt there only with
+**Option key as Meta** on.
 
 Word jumps and marking work in zsh and bash windows (`s`) while the shell
 waits for your input. On macOS, Ctrl ← / → switch desktops unless you

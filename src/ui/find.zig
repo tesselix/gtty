@@ -9,6 +9,7 @@
 
 const std = @import("std");
 const Screen = @import("../core/Screen.zig");
+const wcwidth = @import("../core/wcwidth.zig");
 
 pub const min_len = 2;
 
@@ -45,6 +46,21 @@ pub fn mark(chars: []const u21, query: []const u21, hit: []bool) usize {
     return n;
 }
 
+/// The characters of a cell a match can have: its own, and with mode 2027
+/// (one cell for 👍🏽, 🇮🇱, a family) the others that would have cells of their
+/// own without it. Zero-width ones are left out, as ever.
+fn charsOf(s: *const Screen, cell: *const Screen.Cell, buf: *[Screen.max_marks + 1]u21) []const u21 {
+    if (cell.cp == 0) return &.{}; // a wide character's spacer, a pad
+    buf[0] = cell.cp;
+    var n: usize = 1;
+    if (Screen.isWhole(cell.extra)) for (s.marksOf(&cell.extra)) |m| {
+        if (wcwidth.width(m) == 0) continue;
+        buf[n] = m;
+        n += 1;
+    };
+    return buf[0..n];
+}
+
 /// The cells of `row` inside a match of `query`: `cols[col]` set (cells
 /// past `cols.len` are left out). The number of matches that start on the
 /// row.
@@ -64,13 +80,14 @@ pub fn rowHits(s: *const Screen, row: usize, query: []const u21, cols: []bool) u
     var n: usize = 0;
     var r = first;
     while (r <= last) : (r += 1) {
-        for (s.lines.items[r].items, 0..) |cell, col| {
-            // A wide character's spacer and a pad are not characters.
-            if (cell.cp == 0) continue;
-            if (n == max_chars) break;
-            chars[n] = cell.cp;
-            at[n] = .{ .row = @intCast(r), .col = @intCast(@min(col, std.math.maxInt(u16))), .wide = cell.attrs.wide };
-            n += 1;
+        for (s.lines.items[r].items, 0..) |*cell, col| {
+            var buf: [Screen.max_marks + 1]u21 = undefined;
+            for (charsOf(s, cell, &buf)) |cp| {
+                if (n == max_chars) break;
+                chars[n] = cp;
+                at[n] = .{ .row = @intCast(r), .col = @intCast(@min(col, std.math.maxInt(u16))), .wide = cell.attrs.wide };
+                n += 1;
+            }
         }
     }
     _ = mark(chars[0..n], query, &hit);
@@ -119,7 +136,7 @@ pub fn scan(s: *const Screen, query: []const u21, at: ?Screen.TextPos) Scan {
     var partial = s.head_partial;
     for (s.lines.items, 0..) |l, row| {
         if (!partial) for (l.items, 0..) |cell, col| {
-            if (cell.cp == 0 or fold(cell.cp) != q0) continue;
+            if (cell.cp == 0 or (fold(cell.cp) != q0 and !Screen.isWhole(cell.extra))) continue;
             if (matchEnd(s, row, col, query) == null) continue;
             const pos: Screen.TextPos = .{ .line = line, .col = off + @as(u32, @intCast(col)) };
             out.total += 1;
@@ -150,15 +167,25 @@ pub fn scan(s: *const Screen, query: []const u21, at: ?Screen.TextPos) Scan {
 
 /// The end (row, column after the last cell) of the match of `query` that
 /// starts at cell (row, col), over wrapped rows; null: none starts there.
-pub fn matchEnd(s: *const Screen, row_in: usize, col_in: usize, query: []const u21) ?Screen.Pos {
+pub fn matchEnd(s: *const Screen, row: usize, col: usize, query: []const u21) ?Screen.Pos {
+    var buf: [Screen.max_marks + 1]u21 = undefined;
+    const n = charsOf(s, &s.lines.items[row].items[col], &buf).len;
+    for (0..@max(n, 1)) |skip| if (matchFrom(s, row, col, skip, query)) |end| return end;
+    return null;
+}
+
+/// `matchEnd` from character `skip` of the cell.
+fn matchFrom(s: *const Screen, row_in: usize, col_in: usize, skip: usize, query: []const u21) ?Screen.Pos {
     var row = row_in;
     var col = col_in;
     var end: Screen.Pos = .{ .row = row, .col = @intCast(col) };
-    for (query) |q| {
+    var left = skip; // characters of the next cell not part of the match
+    var q: usize = 0;
+    while (q < query.len) {
         const cell = while (true) {
             const cells = s.lines.items[row].items;
             if (col < cells.len) {
-                if (cells[col].cp != 0) break cells[col];
+                if (cells[col].cp != 0) break &cells[col];
                 col += 1; // a spacer or a pad
             } else {
                 if (!s.isWrapped(row) or row + 1 >= s.lines.items.len) return null;
@@ -166,7 +193,13 @@ pub fn matchEnd(s: *const Screen, row_in: usize, col_in: usize, query: []const u
                 col = 0;
             }
         };
-        if (fold(cell.cp) != fold(q)) return null;
+        var buf: [Screen.max_marks + 1]u21 = undefined;
+        for (charsOf(s, cell, &buf)[left..]) |cp| {
+            if (q == query.len) break;
+            if (fold(cp) != fold(query[q])) return null;
+            q += 1;
+        }
+        left = 0;
         col += if (cell.attrs.wide) 2 else 1;
         end = .{ .row = row, .col = @intCast(col) };
     }
@@ -211,4 +244,23 @@ test "find marks every match, any case" {
     try t.expectEqualSlices(bool, &.{ true, true, true }, &h3);
     try t.expectEqual(@as(u21, 0xe9), fold(0xc9)); // É → é
     try t.expectEqual(@as(u21, 0x431), fold(0x411)); // Б → б
+}
+
+test "a character of several in one cell (mode 2027)" {
+    const t = std.testing;
+    var s = Screen.init(t.allocator);
+    defer s.deinit();
+    s.resize(20, 2);
+    s.feed("\x1b[?2027ha👍🏽b 🇮🇱");
+    var cols: [20]bool = undefined;
+    // The emoji with its skin tone, as typed; its second character and on.
+    for ([_][]const u21{ &.{ 0x1f44d, 0x1f3fd }, &.{ 0x1f3fd, 'b' }, &.{ 'a', 0x1f44d }, &.{ 0x1f1ee, 0x1f1f1 } }, [_][2]usize{ .{ 1, 3 }, .{ 1, 4 }, .{ 0, 3 }, .{ 5, 7 } }) |q, want| {
+        try t.expectEqual(@as(usize, 1), rowHits(&s, 0, q, &cols));
+        for (cols, 0..) |on, i| try t.expectEqual(i >= want[0] and i < want[1], on);
+        const found = scan(&s, q, null);
+        try t.expectEqual(@as(usize, 1), found.total);
+        try t.expectEqual(@as(u32, @intCast(want[0])), found.first.?.col);
+        try t.expectEqual(@as(u16, @intCast(want[1])), matchEnd(&s, 0, want[0], q).?.col);
+    }
+    try t.expectEqual(@as(usize, 0), scan(&s, &.{ 0x1f44d, 'b' }, null).total);
 }

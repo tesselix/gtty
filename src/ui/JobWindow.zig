@@ -938,6 +938,17 @@ pub fn syncBytes(w: *JobWindow, bytes: []const u8) void {
     if (w.sync == .follower) w.input(bytes);
 }
 
+/// One key or the text it typed, already in this window's own encoding
+/// (App's `typeKey` writes it for the source window and for each read-only
+/// one, so it isn't mirrored here). `quiet`: a release, or Shift and the
+/// like alone: not typing, so the view stays where it is.
+pub fn keyBytes(w: *JobWindow, bytes: []const u8, quiet: bool) void {
+    if (w.dialog_open != null) return;
+    if (!quiet) return w.input(bytes);
+    trace.bytes("to", w.serial, bytes);
+    w.proc.write(bytes);
+}
+
 fn mirror(w: *JobWindow, bytes: []const u8) void {
     if (w.sync != .source) return;
     if (sync_hook) |h| h.f(h.ctx, w, bytes);
@@ -2502,7 +2513,7 @@ pub fn wheelToProgram(w: *JobWindow, x: f32, y: f32, dy: f32, mods: u8) bool {
             w.mouse_cell = null;
             _ = w.reportMouse(.press, if (up) 64 else 65, x, y, mods);
         } else {
-            const key = if (w.out.app_cursor) (if (up) "\x1bOA" else "\x1bOB") else (if (up) "\x1b[A" else "\x1b[B");
+            const key = if (w.out.app_cursor and !w.out.keyFlags().any()) (if (up) "\x1bOA" else "\x1bOB") else (if (up) "\x1b[A" else "\x1b[B");
             for (0..3) |_| w.writeMouse(key);
         }
     }
@@ -3791,6 +3802,13 @@ fn maximizeIcon(gfx: *Gfx, r: Rect, theme: *const Theme, ui: f32, maximized: boo
     gfx.fill(.{ .x = box.x, .y = box.y, .w = box.w, .h = 2 * t }, theme.title_fg);
 }
 
+/// The character of one cell.
+fn drawCell(gfx: *Gfx, f: *Gfx.Face, s: *const Screen, x: f32, y: f32, cell: *const Screen.Cell, cells: u2, fg: Rgb) void {
+    const st = Gfx.style(cell.attrs.bold, cell.attrs.italic);
+    const marks = s.marksOf(&cell.extra);
+    if (Screen.isWhole(cell.extra)) gfx.clusterCells(f, x, y, cell.cp, marks, cells, fg, st) else gfx.glyphCellsStyled(f, x, y, cell.cp, marks, cells, fg, st);
+}
+
 /// Columns of a row the find highlight reaches.
 const find_cols_max = 1024;
 
@@ -3820,8 +3838,14 @@ fn drawPane(gfx: *Gfx, theme: *const Theme, f: *Gfx.Face, s: *Screen, r: Rect, p
             const ex = if (sc[1] > s.cols) r.x + r.w else r.x + @as(f32, @floatFromInt(sc[1])) * f.cell_w;
             gfx.fill(.{ .x = sx, .y = y, .w = ex - sx, .h = f.cell_h }, theme.selection);
         }
+        var after_wide = false;
         for (s.lines.items[row].items, 0..) |cell, col| {
             if (col >= s.cols) break;
+            // A wide character's second cell: its background is drawn with
+            // the first one's (after it, it would cover half the picture).
+            const second = after_wide and cell.cp == 0;
+            after_wide = cell.attrs.wide;
+            const cells: u2 = if (cell.attrs.wide) 2 else 1;
             const x = r.x + @as(f32, @floatFromInt(col)) * f.cell_w;
             // Colors off: plain text color on the body; inverse, dim and
             // underline still show.
@@ -3835,11 +3859,10 @@ fn drawPane(gfx: *Gfx, theme: *const Theme, f: *Gfx.Face, s: *Screen, r: Rect, p
                 bg = if (query_at) |q| (if (!p.before(q[0]) and p.before(q[1])) theme.find_at else theme.find) else theme.find;
                 fg = theme.bg;
             }
-            if (selected) bg = theme.selection else if (!bg.eql(pane_bg)) gfx.fill(.{ .x = x, .y = y, .w = f.cell_w + 0.5, .h = f.cell_h }, bg);
+            if (selected) bg = theme.selection else if (!second and !bg.eql(pane_bg)) gfx.fill(.{ .x = x, .y = y, .w = f.cell_w * @as(f32, @floatFromInt(cells)) + 0.5, .h = f.cell_h }, bg);
             if (cell.attrs.dim) fg = fg.mix(bg, 0.4);
             fg = theme.readable(fg, bg);
-            const cells: u2 = if (cell.attrs.wide) 2 else 1;
-            gfx.glyphCellsStyled(f, x, y, cell.cp, s.marksOf(&cell.extra), cells, fg, Gfx.style(cell.attrs.bold, cell.attrs.italic));
+            drawCell(gfx, f, s, x, y, &cell, cells, fg);
             if (cell.attrs.underline) gfx.fill(.{ .x = x, .y = y + f.cell_h - 2, .w = f.cell_w * @as(f32, @floatFromInt(cells)), .h = 1 }, fg);
         }
     }
@@ -3860,7 +3883,7 @@ fn drawPane(gfx: *Gfx, theme: *const Theme, f: *Gfx.Face, s: *Screen, r: Rect, p
                 const cell: ?Screen.Cell = if (s.cur_col < line.len) line[s.cur_col] else null;
                 const cells: u2 = if (cell) |cl| (if (cl.attrs.wide) 2 else 1) else 1;
                 gfx.caret(.{ .x = cx, .y = cy, .w = f.cell_w * @as(f32, @floatFromInt(cells)), .h = f.cell_h }, theme.cursor);
-                if (cell) |cl| if (cl.cp != 0) gfx.glyphCellsStyled(f, cx, cy, cl.cp, s.marksOf(&cl.extra), cells, pane_bg, Gfx.style(cl.attrs.bold, cl.attrs.italic));
+                if (cell) |*cl| if (cl.cp != 0) drawCell(gfx, f, s, cx, cy, cl, cells, pane_bg);
             },
         }
     }

@@ -1,0 +1,12 @@
+# SPDX-FileCopyrightText: 2026 Sagi Forbes Nagar
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Run by scripts/linux-check.sh (placeholders @OUT@ @MOD@ filled there).
+# env: GTTY_SHAPER=none
+# As 16-clusters, as if HarfBuzz weren't installed. clusters-plain "on":
+# the first emoji of each, "IL" for the flag, the "|" in the same places.
+/s bash
+/wait 2000
+/type clear; sh clusters.sh
+/wait 1500
+/shot @OUT@/clusters-plain.bmp
+/quit

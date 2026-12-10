@@ -131,6 +131,9 @@ for f in /usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf \
     [ -e "$f" ] && echo "found $f" >> "$REPORT"
 done
 
+section "HarfBuzz (whole emoji)"
+PATH="$PATH:/sbin:/usr/sbin" ldconfig -p 2> /dev/null | grep libharfbuzz.so >> "$REPORT" || echo "none" >> "$REPORT"
+
 section "tools gtty uses"
 for t in xdg-open xdg-mime gio gtk-launch gdbus trash-put kioclient6 kioclient5 \
          wl-copy wl-paste xclip xsel curl git vim nvim less htop tmux ssh mosh; do
@@ -172,7 +175,7 @@ if have git; then
 fi
 printf '3\t%s\t%s\n' "$(date +%s)" "$P/src" > "$WORLD/state/focus"
 printf '2\t%s\t%s\n' "$(date +%s)" "$P/docs" >> "$WORLD/state/focus"
-cp "$REPO/test/keys-read.sh" "$REPO/test/mouse-read.sh" "$P/"
+cp "$REPO/test/keys-read.sh" "$REPO/test/mouse-read.sh" "$REPO/test/clusters.sh" "$P/"
 cp "$SUITE"/*.sh "$P/"
 cat > "$WORLD/config" <<'EOF'
 check-updates = off
@@ -184,7 +187,8 @@ EOF
 
 # Each test/linux/*.gt: "# needs: zsh vim" lines skip it when a program is
 # missing; @OUT@ (the shots folder), @MOD@ (cmd on macOS, ctrl+shift on
-# Linux), @PROJ@, @HOME@ are filled in.
+# Linux), @PROJ@, @HOME@ are filled in. "# env: NAME=value" sets more
+# variables for gtty.
 section "tests"
 pass=0; fail=0; skipped=0
 for gt in "$SUITE"/*.gt; do
@@ -198,6 +202,7 @@ for gt in "$SUITE"/*.gt; do
     if [ -n "$missing" ]; then
         say "skip  $name (not installed:$missing)"; skipped=$((skipped + 1)); continue
     fi
+    more=$(sed -n 's/^# env: //p' "$gt")
     script="$OUT/scripts/$name.gt"
     sed -e "s|@OUT@|$OUT/shots|g" -e "s|@MOD@|$MOD|g" -e "s|@PROJ@|$P|g" -e "s|@HOME@|$H|g" "$gt" > "$script"
     printf '%s ... ' "$name"
@@ -207,7 +212,7 @@ for gt in "$SUITE"/*.gt; do
         GTTY_CONFIG="$WORLD/config" GTTY_FOCUS="$WORLD/state/focus" GTTY_SESSIONS="$WORLD/state/sessions" \
         GTTY_AI_MEMORY="$WORLD/state/ai-memory" GTTY_EXTENSIONS="$WORLD/data/ext" GTTY_LOCKS="$WORLD/state/locks" \
         GTTY_SHOW_DRY=1 GTTY_DRAG_DRY=1 GTTY_ANIM_MS=0 GIT_PAGER=cat PAGER=less \
-        GTTY_TRACE="$OUT/traces/$name.txt" \
+        GTTY_TRACE="$OUT/traces/$name.txt" $more \
         $TIMEOUT "$GTTY" --script "$script" > "$OUT/logs/$name.log" 2>&1)
     code=$?
     secs=$(( $(date +%s) - start ))
