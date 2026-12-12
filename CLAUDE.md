@@ -1252,7 +1252,13 @@ decisions; items marked *open* are undecided.
   `THIRD_PARTY.md` (gtty.app: `Contents/Resources`; Linux:
   `share/doc/gtty`). gtty.app is signed with
   `packaging/macos/gtty.entitlements` (hardened runtime + `apple-events`,
-  for Get Info; Info.plist `NSAppleEventsUsageDescription`). Signing: `GTTY_SIGN_ID`, notarizing:
+  for Get Info; Info.plist `NSAppleEventsUsageDescription`; also
+  `NSLocalNetworkUsageDescription`, 2026-12-12, the text of macOS's
+  Local Network question, which covers everything gtty runs. "No route
+  to host" to a multipass VM from a gtty that was already running when
+  the VM started (its bridge100 is new) is macOS's, not gtty's: a gtty
+  opened after that connects; quit and reopen gtty).
+  Signing: `GTTY_SIGN_ID`, notarizing:
   `GTTY_NOTARY_PROFILE` (keychain profile) or `GTTY_NOTARY_KEY` /
   `_KEY_ID` / `_ISSUER` (API key); else ad hoc.
 - **Signed releases** (`scripts/sign-macos.sh`, bash; `--check` = only
