@@ -12,7 +12,7 @@
 /type LC_ALL=C ls -1
 /wait 800
 # b.txt: rename, Esc
-/move 30 84
+/move 30 66
 /wait 300
 /key f2
 /wait 300
@@ -20,7 +20,7 @@
 /key escape
 /wait 300
 # b.txt: delete, Esc
-/move 30 84
+/move 30 66
 /wait 300
 /key backspace
 /wait 300
@@ -28,7 +28,7 @@
 /wait 300
 /shot ../h1-cancelled.bmp
 # the other file: to the trash
-/move 50 102
+/move 50 84
 /wait 300
 /key cmd+backspace
 /wait 500

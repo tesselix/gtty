@@ -37,14 +37,33 @@ bool gtty_drag_active(void);
 
 // The last drag gtty started was dropped on gtty's own window (once:
 // cleared by the call). macOS: the session ended with an operation inside
-// the window; Wayland: gtty's data device saw the drop. `move`: the move
-// key (gtty_drag_move_key) was held at the drop.
+// the window; Wayland: gtty's data device saw the drop. `move`: a move
+// (the default), false when the copy key was held at the drop (macOS: the
+// session ended with the copy operation, what ⌥ leaves).
 bool gtty_drag_take_drop(bool *move);
 
-// The key that makes a drop between job windows a move is held now
-// (macOS ⌘, read from the system: SDL's state doesn't follow keys during
-// a drag; Linux Shift, the usual drag-and-drop move key there).
-bool gtty_drag_move_key(void);
+// The key that makes a drop between job windows a copy (a move without
+// it) is held now: macOS ⌥, read from the system (SDL's state doesn't
+// follow keys during a drag), as in Finder; Linux Ctrl, the usual
+// drag-and-drop copy key there.
+bool gtty_drag_copy_key(void);
+
+// gtty's own drag is over a folder it can be dropped into (an outlined
+// folder name in a job window): macOS shows the file over a folder instead
+// of its icon. Linux: nothing (the drag has no picture of gtty's).
+void gtty_drag_over_folder(bool on);
+
+// macOS runs gtty's own drag in AppKit's loop: gtty's loop, and SDL's drop
+// events, wait until it ends. `cb` is called on each move of it instead:
+// (x, y) in the window's points from its top-left, (-1, -1) outside the
+// window; it returns whether the drag is over a folder it can go into
+// (the picture changes). Linux: never called (SDL's events come).
+void gtty_drag_on_move(bool (*cb)(void *ctx, float x, float y), void *ctx);
+
+// The drop events now handled are from gtty's own drag: it is still going,
+// or it was dropped on gtty and gtty_drag_take_drop hasn't taken it yet
+// (macOS: SDL's events of the drag come after it ended).
+bool gtty_drag_ours(void);
 
 // Job windows dragged between gttys under Wayland (macOS / X11 find the
 // window under the mouse instead, gtty_window_at). A Wayland client

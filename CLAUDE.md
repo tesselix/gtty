@@ -454,7 +454,8 @@ the shell. Users expect it to behave like a shell in a terminal.
   NSFileManager; `gtty_trash.c` gio / trash-put / kioclient6/5 with a
   desktop session). Rename: the Modal's input field over the name
   (`Spec.input`, `anchor`, `select_stem`: up to the last dot; LineEdit
-  keys), Enter = rename(2) in place (empty, `/`, `.`, `..`, a taken name:
+  keys; 60 s, `rename_timeout_ms`, started over by every key in the
+  field, 2026-12-14, the user's), Enter = rename(2) in place (empty, `/`, `.`, `..`, a taken name:
   red line, stays open), Esc / timeout = nothing. Every result of an
   asked action: FileFx bubble on the window (no flash); cancelled /
   refused: only the status line; `filesChanged` (outlines looked for again).
@@ -1064,7 +1065,13 @@ the shell. Users expect it to behave like a shell in a terminal.
     (300) → `opener.held` (`tickFilePress`; outline drawn solid). Moved
     ≥ 4 px: held → `App.dragFile` (`gtty_drag_file`,
     `src/sys/gtty_drag.m`: NSDraggingSession from the SDL window's
-    contentView with the file URL + Finder icon, operations copy / move /
+    contentView with the file URL + Finder icon (32 px, below-right of the
+    pointer so the name under it stays visible; over a folder name it can
+    go into, `App.overDropFolder` → `gtty_drag_over_folder`: animated,
+    180 ms, the file shrinks onto a folder's front as the folder grows
+    behind it, back on leaving (`stepImage`, `showStep`; an NSTimer in the
+    run loop's common modes, `animTick`: AppKit holds gtty's loop during
+    the drag; `cur_session` unretained, cleared in `endedAtPoint`); 2026-12-14, the user's), operations copy / move /
     link / generic outside gtty, copy / generic inside; `gtty_drag.c` (Linux, Wayland only: own wl_seat / wl_pointer /
     wl_data_device on SDL's wl_display, private event queue dispatched by
     `gtty_drag_tick`, the pointer's button serial for `start_drag`,
@@ -1103,13 +1110,25 @@ the shell. Users expect it to behave like a shell in a terminal.
     folder or the shell's own), `tickInsideDrop` acts once
     `gtty_drag_take_drop(&move)` says the session ended in a drop on gtty
     (macOS: operation inside the window frame; Wayland: gtty's own data
-    device's `drop`): `JobWindow.typeFileCommand` types
-    `\x15cp -i -- '<file>' .` (outlined folder instead of `.`) into the
-    target shell, **not run**; the window takes the keyboard. Move key
-    held at the drop (`gtty_drag_move_key`: macOS ⌘ from `[NSEvent
-    modifierFlags]`, Linux Shift) → `mv -i`. Status line while dragging:
-    `insideHelp`. The file's own folder: "already in X"; shell not at
-    its prompt: "busy" + beep; ssh window: not yet.
+    device's `drop`): the file is **moved** at once into the outlined
+    folder, else the window's folder (`startFileOpAlso`, as the paste
+    menu's Move: a taken name gets a number, the FileFx bubble), then the
+    target window and the one it came from (`Copying.also`) list their
+    folder again (`refreshAfter`); `drag_out` cleared (no "moved out").
+    Before 2026-12-14 it typed `mv -i` / `cp -i`, not run. Copy key
+    held at the drop → a copy (2026-12-14, the user's rule: move is the
+    default, done and listed at once; macOS ⌥ as in Finder: the session's operation is copy,
+    `gtty_drag_copy_key` reads `[NSEvent modifierFlags]` for the status
+    line; Linux Ctrl). **macOS holds gtty's loop during its own drag**
+    (AppKit tracks it in its own loop; SDL's drop events are only queued
+    and come after the drop): App follows the drag from the source's
+    `movedToPoint` (`gtty_drag_on_move` → `App.dragMoved`: drop mode,
+    hover, a frame drawn, the folder answer for the picture), and the
+    queued events count as gtty's own while the drop isn't taken
+    (`gtty_drag_ours`; `gtty_drag_active` is false by then and made it a
+    "Copy into X?" drop, fixed 2026-12-14). Status line while dragging:
+    `insideHelp`. The file's own folder: "already in X"; ssh window: not
+    yet.
   - On / off: Settings → General ("File names: mark on hover,
     double-click opens"), config `file-opener` (old `sub.file-opener`
     still read), `FileOpener.enabled`. Help line only on a mark (or why

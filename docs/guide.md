@@ -566,6 +566,13 @@ happened in a bubble, as the title-bar copy does: "copying…", then
 "✓ copied notes.txt into src" (or why it failed) for a moment. Not into
 ssh sessions yet. On Linux this needs Wayland.
 
+A file dragged out of one job window and dropped on another (on a folder
+name in it, or anywhere for its shell's folder) is **moved** there at
+once. A name that's already there gets a number, so nothing is
+overwritten; the window shows the result, and both windows list their
+folder again. Hold **⌥** (Linux: **Ctrl**) at the drop to **copy**
+instead, as in Finder. The status bar says which one a drop will do.
+
 ### The files of a window's folder
 
 The folder icon in a window's title bar opens the folder that window's

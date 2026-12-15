@@ -7484,6 +7484,7 @@ fn dragFile(app: *App, w: *JobWindow) void {
     app.drag_path = app.gpa.dupeZ(u8, p) catch null;
     app.inside_drop = null;
     const one = [_][*c]const u8{p.ptr};
+    c.gtty_drag_on_move(dragMoved, app);
     if (c.gtty_drag_files(app.window, &one, 1)) app.drag_out = .{ .window = w.uid };
 }
 
@@ -7502,19 +7503,20 @@ fn onDrop(app: *App, ev: *const c.SDL_Event) void {
     if (!c.gtty_drag_supported()) return;
     switch (ev.type) {
         c.SDL_EVENT_DROP_BEGIN => {
-            app.drop_inside = c.gtty_drag_active();
+            app.drop_inside = c.gtty_drag_ours();
             app.inside_drop = null;
             app.dropMode(true);
         },
         c.SDL_EVENT_DROP_POSITION => {
             if (!app.dropping) {
-                app.drop_inside = c.gtty_drag_active();
+                app.drop_inside = c.gtty_drag_ours();
                 app.inside_drop = null;
                 app.dropMode(true);
             }
             app.mouse = .{ ev.drop.x * app.density, ev.drop.y * app.density };
             app.sendHover();
             app.dirty = true;
+            if (app.drop_inside) c.gtty_drag_over_folder(app.overDropFolder());
         },
         c.SDL_EVENT_DROP_FILE => {
             if (app.drop_inside) return;
@@ -7527,6 +7529,7 @@ fn onDrop(app: *App, ev: *const c.SDL_Event) void {
             defer {
                 for (app.drop_paths.items) |p| app.gpa.free(p);
                 app.drop_paths.clearRetainingCapacity();
+                if (app.drop_inside) c.gtty_drag_over_folder(false);
                 app.drop_inside = false;
                 app.dropMode(false);
             }
@@ -7591,6 +7594,38 @@ fn insideTarget(app: *App) InsideTarget {
     return t;
 }
 
+/// macOS: each move of gtty's own drag (AppKit holds gtty's loop until it
+/// ends, see `gtty_drag_on_move`): the outlines, the status line and a
+/// frame drawn here; true when over a folder it can go into.
+fn dragMoved(ctx: ?*anyopaque, x: f32, y: f32) callconv(.c) bool {
+    const app: *App = @ptrCast(@alignCast(ctx orelse return false));
+    if (x < 0) {
+        if (app.dropping) {
+            app.drop_inside = false;
+            app.dropMode(false);
+        }
+    } else {
+        if (!app.dropping) {
+            app.drop_inside = true;
+            app.inside_drop = null;
+            app.dropMode(true);
+        }
+        app.mouse = .{ x * app.density, y * app.density };
+        app.sendHover();
+    }
+    app.render();
+    app.dirty = false;
+    return x >= 0 and app.overDropFolder();
+}
+
+/// gtty's own drag is over an outlined folder name it can go into (the
+/// drag's picture shows the file over a folder).
+fn overDropFolder(app: *App) bool {
+    const path = app.drag_path orelse return false;
+    const t = app.insideTarget();
+    return t.kind == .window and t.outlined and !alreadyIn(path, t.dest());
+}
+
 /// The dragged file is in folder `dest` already.
 fn alreadyIn(path: []const u8, dest: []const u8) bool {
     const from = std.fs.path.dirname(path) orelse "/";
@@ -7603,28 +7638,28 @@ fn insideHelp(app: *App, buf: []u8) []const u8 {
     const t = app.insideTarget();
     const w = app.jobByUid(t.window);
     return switch (t.kind) {
-        .none => "drop on a job window: cp there (" ++ move_key_name ++ ": mv)",
+        .none => "drop on a job window to move the file there (" ++ copy_key_name ++ ": copy)",
         .remote => "can't copy into an ssh session yet",
         .window => if (alreadyIn(path, t.dest()))
             std.fmt.bufPrint(buf, "{s} is already in {s}", .{ std.fs.path.basename(path), std.fs.path.basename(t.dest()) }) catch ""
-        else if (w != null and !w.?.atPrompt())
-            std.fmt.bufPrint(buf, "#{d}: the shell is busy", .{w.?.serial}) catch ""
         else
             std.fmt.bufPrint(buf, "drop: {s} into {s} in #{d}{s}", .{
-                if (c.gtty_drag_move_key()) "mv" else "cp",
+                if (c.gtty_drag_copy_key()) "copy" else "move",
                 if (t.len > 0) std.fs.path.basename(t.dest()) else ".",
                 if (w) |jw| jw.serial else 0,
-                if (c.gtty_drag_move_key()) "" else "  (" ++ move_key_name ++ ": mv)",
+                if (c.gtty_drag_copy_key()) "" else "  (" ++ copy_key_name ++ ": copy)",
             }) catch "",
     };
 }
 
-const move_key_name = if (builtin.os.tag == .macos) "⌘" else "Shift";
+const copy_key_name = if (builtin.os.tag == .macos) "⌥" else "Ctrl";
 
 /// Each frame: gtty's own drag (a file from one job window) dropped on a
-/// job window → `cp -i -- '<file>' <folder>` typed into its shell (`mv -i`
-/// with the move key: ⌘ on macOS, Shift on Linux), not run: the window
-/// takes the keyboard, Enter runs it. The drag ended elsewhere → forgotten.
+/// job window → moved into the outlined folder, else the window's folder
+/// (copied with the copy key: ⌥ on macOS, Ctrl on Linux), in the
+/// background (`startFileOp`: a taken name gets a number); then the
+/// window, and the one it came from, list their folder again. The drag
+/// ended elsewhere → forgotten.
 fn tickInsideDrop(app: *App) void {
     const d = app.inside_drop orelse return;
     var move = false;
@@ -7637,7 +7672,7 @@ fn tickInsideDrop(app: *App) void {
     const path = app.drag_path orelse return;
     const t = d.target;
     switch (t.kind) {
-        .none => app.say("drop on a job window to cp the file there", app.theme.dim),
+        .none => app.say("drop on a job window to move the file there", app.theme.dim),
         .remote => {
             beep.beep();
             app.say("copying into an ssh session isn't there yet", app.theme.stderr_accent);
@@ -7646,18 +7681,13 @@ fn tickInsideDrop(app: *App) void {
             if (alreadyIn(path, t.dest())) {
                 return app.sayFmt("{s} is already in {s}", .{ std.fs.path.basename(path), std.fs.path.basename(t.dest()) }, app.theme.dim);
             }
-            const w = app.jobByUid(t.window) orelse return;
-            if (w.sync == .follower) return app.readOnly(w);
-            if (!w.atPrompt()) {
-                beep.beep();
-                return app.sayFmt("#{d}: the shell is busy", .{w.serial}, app.theme.stderr_accent);
-            }
-            // The command typed into the shell shows what happened: no
-            // effect on the window.
-            w.typeFileCommand(if (move) "mv" else "cp", path, if (t.outlined) t.dest() else null);
+            if (app.jobByUid(t.window) == null or t.len == 0) return;
+            // Done at once, in the background; the window shows it and
+            // both windows list their folder again (`tickCopies`).
+            const from = if (app.drag_out) |o| o.window else 0;
+            app.drag_out = null; // not "moved out" of gtty
             _ = c.SDL_RaiseWindow(app.window);
-            if (app.indexOfWindow(w)) |i| app.setFocus(i);
-            app.sayFmt("Enter: {s} {s}", .{ if (move) "mv" else "cp", std.fs.path.basename(path) }, app.theme.dim);
+            app.startFileOpAlso(if (move) .move else .copy, &.{path}, t.dest(), t.window, if (move) from else 0);
         },
     }
 }
@@ -7884,6 +7914,9 @@ const Copying = struct {
     item_len: usize = 0,
     /// Its FileFx on the window it was dropped on.
     fx: FxRef = .{},
+    /// Another window to list again when done (a drag between job
+    /// windows: the one the file came from).
+    also: ids_mod.Id = 0,
 
     fn what(cp: *const Copying, buf: []u8) []const u8 {
         if (cp.n == 1) return cp.item_buf[0..cp.item_len];
@@ -7900,6 +7933,11 @@ fn startCopy(app: *App, paths: []const [:0]u8, dest: []const u8, window: ids_mod
 /// Copy / move `paths` into folder `dest`, or delete them (`dest` unused),
 /// in the background (gtty_copy.c), with the window's FileFx and notices.
 fn startFileOp(app: *App, op: FileOp, paths: []const [:0]u8, dest: []const u8, window: ids_mod.Id) void {
+    app.startFileOpAlso(op, paths, dest, window, 0);
+}
+
+/// `startFileOp`, and window `also` listed again when it is done.
+fn startFileOpAlso(app: *App, op: FileOp, paths: []const [:0]u8, dest: []const u8, window: ids_mod.Id, also: ids_mod.Id) void {
     if (paths.len == 0) return;
     const ptrs = app.gpa.alloc([*c]const u8, paths.len) catch return;
     defer app.gpa.free(ptrs);
@@ -7919,7 +7957,7 @@ fn startFileOp(app: *App, op: FileOp, paths: []const [:0]u8, dest: []const u8, w
         app.say(text, app.theme.stderr_accent);
         return app.finishFx(app.fxOn(window, text), .failed, text);
     }
-    var cp: Copying = .{ .pid = pid, .n = paths.len, .op = op };
+    var cp: Copying = .{ .pid = pid, .n = paths.len, .op = op, .also = if (also != window) also else 0 };
     cp.name_len = @min(name.len, cp.name_buf.len);
     @memcpy(cp.name_buf[0..cp.name_len], name[0..cp.name_len]);
     const item = std.fs.path.basename(paths[0]);
@@ -7958,10 +7996,14 @@ fn tickCopies(app: *App) void {
             app.say(text, app.theme.ok);
             app.finishFx(cp.fx, .ok, text);
             app.refreshAfter(cp.fx.window);
+            if (cp.also != 0) app.refreshAfter(cp.also);
         } else {
             beep.beep();
             const failed = @min(@as(usize, @intCast(r)), cp.n);
-            if (failed < cp.n) app.refreshAfter(cp.fx.window); // some were done
+            if (failed < cp.n) { // some were done
+                app.refreshAfter(cp.fx.window);
+                if (cp.also != 0) app.refreshAfter(cp.also);
+            }
             const text = (if (cp.op == .remove)
                 std.fmt.bufPrint(&fbuf, "delete: {d} of {d} failed", .{ failed, cp.n })
             else
@@ -8313,6 +8355,9 @@ fn askDelete(app: *App, paths: [][:0]u8, w: *JobWindow) void {
     }, .{ .delete = .{ .paths = paths, .window = w.uid } });
 }
 
+/// The rename dialog's time with no key typed (the user's rule).
+const rename_timeout_ms: u64 = 60_000;
+
 /// Rename: a field over the name, the name selected up to its last dot.
 fn askRename(app: *App, path: []const u8, w: *JobWindow, anchor: ?Rect) void {
     const pz = app.gpa.dupeZ(u8, path) catch return;
@@ -8327,6 +8372,8 @@ fn askRename(app: *App, path: []const u8, w: *JobWindow, anchor: ?Rect) void {
         .input = std.fs.path.basename(path),
         .select_stem = true,
         .anchor = anchor,
+        // Typing a name takes time: a minute, started over by each key.
+        .timeout_ms = rename_timeout_ms,
     }, .{ .rename = .{ .path = pz, .window = w.uid } });
 }
 

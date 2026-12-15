@@ -1691,19 +1691,6 @@ pub fn cdOnly(w: *JobWindow, dir: []const u8) void {
     w.refreshChipsSoon(); // the git chip follows the new folder
 }
 
-/// Type `<cmd> -i -- '<file>' '<dir>'` into the shell, not run (Ctrl+U
-/// first, as cdTo): a file dropped from another job window. `dir` null:
-/// `.`, the folder the shell is in. `-i`: asks before overwriting.
-pub fn typeFileCommand(w: *JobWindow, cmd: []const u8, file: []const u8, dir: ?[]const u8) void {
-    var buf: [8400]u8 = undefined;
-    var out: std.Io.Writer = .fixed(&buf);
-    out.print("\x15{s} -i -- ", .{cmd}) catch return;
-    quoted(&out, file) catch return;
-    out.writeByte(' ') catch return;
-    if (dir) |d| quoted(&out, d) catch return else out.writeByte('.') catch return;
-    w.typeBytes(out.buffered());
-}
-
 /// `s` in single quotes for the shell.
 fn quoted(out: *std.Io.Writer, s: []const u8) !void {
     try out.writeByte('\'');
