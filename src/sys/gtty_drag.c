@@ -86,7 +86,7 @@ static bool have_press;
 static char *uri_list; // what the active drag offers (text/uri-list)
 static bool active;
 static bool dropped; // the active drag was dropped on gtty's own window
-static bool dropped_move; // ... with the move key held
+static bool dropped_move; // ... as a move (no copy key held)
 
 // Window drags (gtty_wdrag_*). Out: the source and what it carries, how
 // it ended. In: the offer of the drag over gtty's window (a gtty window
@@ -245,7 +245,7 @@ static void d_drop(void *d, struct wl_proxy *dev) {
     (void)d, (void)dev;
     if (active) {
         dropped = true;
-        dropped_move = gtty_drag_move_key();
+        dropped_move = !gtty_drag_copy_key();
     }
     // A gtty window: read what it carries (the source writes it when its
     // gtty dispatches the request; gtty_drag_tick reads on).
@@ -416,7 +416,14 @@ bool gtty_drag_take_drop(bool *move) {
     return d;
 }
 
-bool gtty_drag_move_key(void) { return (SDL_GetModState() & SDL_KMOD_SHIFT) != 0; }
+bool gtty_drag_copy_key(void) { return (SDL_GetModState() & SDL_KMOD_CTRL) != 0; }
+
+void gtty_drag_over_folder(bool on) { (void)on; }
+
+// Wayland doesn't hold gtty's loop during a drag: SDL's events come.
+void gtty_drag_on_move(bool (*cb)(void *ctx, float x, float y), void *ctx) { (void)cb, (void)ctx; }
+
+bool gtty_drag_ours(void) { return active || dropped; }
 
 // "file:///a%20b\r\n" per path (RFC 3986: unreserved and "/" stay).
 static char *uriList(const char *const *paths, int n) {
