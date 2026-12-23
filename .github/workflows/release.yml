@@ -394,7 +394,7 @@ jobs:
       - name: Token for the tap
         if: steps.latest.outputs.write == 'true'
         id: app
-        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
         with:
           client-id: ${{ vars.TAP_CLIENT_ID }}
           private-key: ${{ secrets.TAP_APP_KEY }}
@@ -540,7 +540,7 @@ jobs:
           rm -f "$RUNNER_TEMP/repo-key.pass"
           rm -rf "$GNUPGHOME"
 
-      - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
+      - uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
         if: steps.latest.outputs.write == 'true'
         with:
           path: site
